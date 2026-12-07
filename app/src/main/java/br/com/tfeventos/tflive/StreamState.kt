@@ -1,5 +1,7 @@
 package br.com.tfeventos.tflive
 
+import com.pedro.library.generic.GenericStream
+
 /**
  * Estado compartilhado entre o serviço de transmissão e a tela.
  * O serviço escreve; a tela lê a cada meio segundo.
@@ -11,13 +13,20 @@ object StreamState {
     @Volatile var status: Status = Status.IDLE
     @Volatile var message: String = ""
     @Volatile var platform: String = ""
-    @Volatile var durationMs: Long = 0L       // duração do arquivo
+    @Volatile var durationMs: Long = 0L          // duração do arquivo
     @Volatile var loop: Boolean = false
-    @Volatile var bitrateBps: Long = 0L       // taxa real de envio
+    @Volatile var bitrateBps: Long = 0L          // taxa real de envio
+    @Volatile var targetBitrateBps: Long = 0L    // vídeo + áudio configurados
     @Volatile var reconnects: Int = 0
-    @Volatile var liveSinceMs: Long = 0L      // quando a transmissão entrou no ar
+    @Volatile var liveSinceMs: Long = 0L         // quando a transmissão entrou no ar
     @Volatile var clock: PlaybackClock? = null
-    @Volatile var lastPositionMs: Long = 0L   // posição guardada ao encerrar
+    @Volatile var lastPositionMs: Long = 0L      // posição guardada ao encerrar
+
+    /** Transmissão atual (prévia ao vivo e medidor de internet usam). */
+    @Volatile var stream: GenericStream? = null
+
+    /** Ajuste fino de sincronia: quanto o áudio sai depois do vídeo (ms). Vale na hora. */
+    @Volatile var audioOffsetMs: Int = 80
 
     val isActive: Boolean
         get() = status == Status.CONNECTING || status == Status.LIVE || status == Status.RECONNECTING
@@ -25,7 +34,7 @@ object StreamState {
     val isPlaying: Boolean
         get() = clock?.isPlaying == true
 
-    /** Quanto do vídeo já foi transmitido (considera pausas e loop). */
+    /** Quanto do vídeo já foi transmitido (considera pausas, reinício e loop). */
     fun positionMs(): Long {
         val c = clock ?: return lastPositionMs
         val p = c.positionUs() / 1000
@@ -52,6 +61,7 @@ object StreamState {
         liveSinceMs = 0L
         clock = null
         lastPositionMs = 0L
+        stream = null
     }
 
     fun format(ms: Long): String {

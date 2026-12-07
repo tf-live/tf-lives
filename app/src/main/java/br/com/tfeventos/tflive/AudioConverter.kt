@@ -86,7 +86,7 @@ class ShortFifo(initialCapacity: Int) {
         size += data.size
     }
 
-    /** Lê até dst.size amostras; o que faltar fica em silêncio (zero). */
+    /** Lê até dst.size amostras; o que faltar fica em silêncio (zero). Retorna quantas leu. */
     fun read(dst: ShortArray): Int {
         val n = minOf(size, dst.size)
         for (i in 0 until n) {
@@ -96,6 +96,20 @@ class ShortFifo(initialCapacity: Int) {
         for (i in n until dst.size) dst[i] = 0
         size -= n
         return n
+    }
+
+    /** Descarta até n amostras do começo da fila. Retorna quantas descartou. */
+    fun skip(n: Int): Int {
+        val k = minOf(size, n.coerceAtLeast(0))
+        readPos = (readPos + k) % buf.size
+        size -= k
+        return k
+    }
+
+    fun clear() {
+        readPos = 0
+        writePos = 0
+        size = 0
     }
 
     private fun grow(min: Int) {

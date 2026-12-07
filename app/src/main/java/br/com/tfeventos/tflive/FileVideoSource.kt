@@ -13,16 +13,23 @@ import com.pedro.encoder.input.sources.video.VideoSource
 
 /**
  * Lê o vídeo do arquivo e entrega os quadros no ritmo do [PlaybackClock].
- * Com o relógio pausado, o último quadro fica congelado na transmissão.
- * Antes do play, mostra o primeiro quadro do vídeo.
+ * - Antes do play: mostra o primeiro quadro.
+ * - Pausado: o último quadro fica congelado.
+ * - Atrasado: descarta quadros para alcançar o relógio (mantém a sincronia).
+ * - Cada quadro sai com o horário do sistema, o mesmo relógio usado pelo áudio.
  */
 class FileVideoSource(
     private val context: Context,
     private val uri: Uri,
     private val clock: PlaybackClock,
     private val loop: Boolean,
+    private val loopDurationUs: Long,
     private val onEnd: () -> Unit
 ) : VideoSource() {
+
+    companion object {
+        private const val MAX_LATE_US = 100_000L   // acima disso o quadro é descartado
+    }
 
     private var extractor: MediaExtractor? = null
     private var trackFormat: MediaFormat? = null
@@ -36,6 +43,14 @@ class FileVideoSource(
 
     @Volatile
     private var running = false
+
+    @Volatile
+    private var seekRequestUs = -1L
+
+    /** Pede para o vídeo voltar para a posição informada (usado no "reiniciar"). */
+    fun requestSeek(positionUs: Long) {
+        seekRequestUs = positionUs.coerceAtLeast(0)
+    }
 
     override fun create(width: Int, height: Int, fps: Int, rotation: Int): Boolean {
         return try {
@@ -91,11 +106,24 @@ class FileVideoSource(
 
     private fun decodeLoop(c: MediaCodec, ex: MediaExtractor) {
         val info = MediaCodec.BufferInfo()
+        val loopLen = if (loopDurationUs > 0) loopDurationUs else durationUs
         var inputDone = false
         var loopOffsetUs = 0L
         var firstFrame = true
         try {
             while (running) {
+                // Reinício / salto pedido pela tela
+                val seekTo = seekRequestUs
+                if (seekTo >= 0) {
+                    seekRequestUs = -1L
+                    c.flush()
+                    ex.seekTo(seekTo, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    inputDone = false
+                    loopOffsetUs = 0L
+                    firstFrame = true
+                    continue
+                }
+
                 // Alimenta o decoder
                 if (!inputDone) {
                     val inIdx = c.dequeueInputBuffer(10_000)
@@ -103,8 +131,8 @@ class FileVideoSource(
                         val buf = c.getInputBuffer(inIdx)
                         if (buf != null) {
                             var size = ex.readSampleData(buf, 0)
-                            if (size < 0 && loop && durationUs > 0) {
-                                loopOffsetUs += durationUs
+                            if (size < 0 && loop && loopLen > 0) {
+                                loopOffsetUs += loopLen
                                 ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                                 size = ex.readSampleData(buf, 0)
                             }
@@ -124,6 +152,8 @@ class FileVideoSource(
                 if (outIdx >= 0) {
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                         c.releaseOutputBuffer(outIdx, false)
+                        // Espera um possível "reiniciar" antes de dar o vídeo por encerrado
+                        if (seekRequestUs >= 0) continue
                         running = false
                         onEnd()
                         break
@@ -131,21 +161,24 @@ class FileVideoSource(
                     val pts = info.presentationTimeUs
                     if (firstFrame) {
                         // Mostra o primeiro quadro já, mesmo antes do play
-                        c.releaseOutputBuffer(outIdx, true)
+                        c.releaseOutputBuffer(outIdx, System.nanoTime())
                         firstFrame = false
                         continue
                     }
-                    while (running && clock.positionUs() < pts) {
-                        val waitMs = ((pts - clock.positionUs()) / 1000).coerceIn(1, 20)
+                    while (running && seekRequestUs < 0 && clock.positionUs() < pts) {
+                        val waitMs = ((pts - clock.positionUs()) / 1000).coerceIn(1, 15)
                         Thread.sleep(waitMs)
                     }
-                    if (!running) {
+                    if (!running || seekRequestUs >= 0) {
                         c.releaseOutputBuffer(outIdx, false)
-                        break
+                        continue
                     }
                     val lateUs = clock.positionUs() - pts
-                    // Quadros muito atrasados são descartados para alcançar o relógio
-                    c.releaseOutputBuffer(outIdx, lateUs < 250_000)
+                    if (lateUs < MAX_LATE_US) {
+                        c.releaseOutputBuffer(outIdx, System.nanoTime())
+                    } else {
+                        c.releaseOutputBuffer(outIdx, false)
+                    }
                 }
             }
         } catch (_: InterruptedException) {

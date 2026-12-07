@@ -32,6 +32,8 @@ class StreamService : Service(), ConnectChecker {
         private const val ACTION_STOP = "br.com.tfeventos.tflive.STOP"
         private const val ACTION_PLAY = "br.com.tfeventos.tflive.PLAY"
         private const val ACTION_PAUSE = "br.com.tfeventos.tflive.PAUSE"
+        private const val ACTION_RESTART = "br.com.tfeventos.tflive.RESTART"
+        private const val EXTRA_PLAY_AFTER = "play_after"
         private const val EXTRA_URI = "uri"
         private const val EXTRA_URL = "url"
         private const val EXTRA_BITRATE = "bitrate"
@@ -72,6 +74,18 @@ class StreamService : Service(), ConnectChecker {
         fun play(context: Context) = send(context, ACTION_PLAY)
         fun pause(context: Context) = send(context, ACTION_PAUSE)
 
+        /** Volta o vídeo para o começo com a live no ar (com ou sem play logo em seguida). */
+        fun restart(context: Context, playAfter: Boolean) {
+            try {
+                context.startService(
+                    Intent(context, StreamService::class.java)
+                        .setAction(ACTION_RESTART)
+                        .putExtra(EXTRA_PLAY_AFTER, playAfter)
+                )
+            } catch (_: Exception) {
+            }
+        }
+
         private fun send(context: Context, action: String) {
             try {
                 context.startService(Intent(context, StreamService::class.java).setAction(action))
@@ -83,6 +97,8 @@ class StreamService : Service(), ConnectChecker {
     private val main = Handler(Looper.getMainLooper())
     private var stream: GenericStream? = null
     private var clock: PlaybackClock? = null
+    private var videoSource: FileVideoSource? = null
+    private var audioSource: FileAudioSource? = null
     private var autoPlay = false
     private var autoPlayDone = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -115,6 +131,7 @@ class StreamService : Service(), ConnectChecker {
             ACTION_STOP -> finish(StreamState.Status.IDLE, "Transmissão encerrada por você.")
             ACTION_PLAY -> doPlay()
             ACTION_PAUSE -> doPause()
+            ACTION_RESTART -> doRestart(intent.getBooleanExtra(EXTRA_PLAY_AFTER, false))
             else -> if (stream == null) stopSelf()
         }
         return START_NOT_STICKY
@@ -144,11 +161,16 @@ class StreamService : Service(), ConnectChecker {
         StreamState.platform = intent.getStringExtra(EXTRA_PLATFORM) ?: ""
         StreamState.status = StreamState.Status.CONNECTING
         StreamState.message = "Preparando o vídeo…"
+        StreamState.targetBitrateBps = bitrate.toLong() + AUDIO_BITRATE
 
         acquireLocks()
 
-        val video = FileVideoSource(applicationContext, uri, clk, loop) { onVideoEnded() }
-        val audio = FileAudioSource(applicationContext, uri, clk, loop)
+        // Vídeo e áudio usam a mesma duração para o loop, para não desalinharem
+        val loopUs = StreamState.durationMs * 1000L
+        val video = FileVideoSource(applicationContext, uri, clk, loop, loopUs) { onVideoEnded() }
+        val audio = FileAudioSource(applicationContext, uri, clk, loop, loopUs)
+        videoSource = video
+        audioSource = audio
 
         val s = try {
             GenericStream(applicationContext, this, video, audio)
@@ -183,6 +205,7 @@ class StreamService : Service(), ConnectChecker {
         } catch (e: Throwable) {
             return fail("Erro ao iniciar a transmissão: ${e.message}")
         }
+        StreamState.stream = s
         main.removeCallbacks(ticker)
         main.post(ticker)
     }
@@ -219,6 +242,23 @@ class StreamService : Service(), ConnectChecker {
         updateNotification()
     }
 
+    private fun doRestart(playAfter: Boolean) {
+        val c = clock ?: return
+        if (!StreamState.isActive) return
+        c.pause()
+        c.seekTo(0)
+        videoSource?.requestSeek(0)
+        audioSource?.requestSeek(0)
+        if (playAfter) {
+            StreamState.message = "Vídeo reiniciado do começo."
+            // Espera o leitor voltar ao começo antes de soltar o play
+            main.postDelayed({ doPlay() }, 400)
+        } else {
+            StreamState.message = "Vídeo voltou para o começo e está parado. Toque em DAR PLAY quando quiser."
+        }
+        updateNotification()
+    }
+
     private fun onVideoEnded() {
         if (StreamState.loop) return
         // Dá 2 s para os últimos quadros saírem antes de encerrar
@@ -243,7 +283,12 @@ class StreamService : Service(), ConnectChecker {
         finishing = true
         main.removeCallbacks(ticker)
         StreamState.lastPositionMs = StreamState.positionMs()
+        StreamState.stream = null
         clock?.pause()
+        try {
+            stream?.let { if (it.isOnPreview) it.stopPreview() }
+        } catch (_: Throwable) {
+        }
         try {
             stream?.let { if (it.isStreaming) it.stopStream() }
         } catch (_: Throwable) {
@@ -251,6 +296,8 @@ class StreamService : Service(), ConnectChecker {
         try { stream?.release() } catch (_: Throwable) {}
         stream = null
         clock = null
+        videoSource = null
+        audioSource = null
         StreamState.clock = null
         releaseLocks()
         StreamState.status = status

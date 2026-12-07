@@ -2,7 +2,7 @@ package br.com.tfeventos.tflive
 
 /**
  * Relógio de reprodução do vídeo. Vídeo e áudio seguem este relógio,
- * então play/pausa ficam sempre sincronizados.
+ * então play/pausa/reinício ficam sempre sincronizados.
  */
 class PlaybackClock {
 
@@ -25,6 +25,13 @@ class PlaybackClock {
         if (!isPlaying) return
         basePosUs += (System.nanoTime() - startNanos) / 1000
         isPlaying = false
+    }
+
+    /** Pula para uma posição (em microssegundos), mantendo o estado de play/pausa. */
+    @Synchronized
+    fun seekTo(positionUs: Long) {
+        basePosUs = positionUs.coerceAtLeast(0)
+        startNanos = System.nanoTime()
     }
 
     /** Posição atual em microssegundos. */
