@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- ponto central + ondas de transmissão -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,10a2,2 0,1 1,0 4a2,2 0,1 1,0 -4z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.76,16.24L6.34,17.66C4.9,16.22 4,14.22 4,12s0.9,-4.22 2.34,-5.66l1.42,1.42C6.67,8.84 6,10.34 6,12s0.67,3.16 1.76,4.24zM16.24,16.24C17.33,15.16 18,13.66 18,12s-0.67,-3.16 -1.76,-4.24l1.42,-1.42C19.1,7.78 20,9.78 20,12s-0.9,4.22 -2.34,5.66l-1.42,-1.42z" />
+</vector>
