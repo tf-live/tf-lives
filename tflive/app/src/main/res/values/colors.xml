@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#FF0E0F12</color>
+    <color name="surface">#FF1A1C21</color>
+    <color name="tf_red">#FFE5252A</color>
+    <color name="tf_red_dark">#FF5C1416</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="muted">#FFA4A8B0</color>
+    <color name="st_idle">#FF6B7079</color>
+    <color name="st_connecting">#FFF2B233</color>
+    <color name="st_live">#FFE5252A</color>
+    <color name="st_ok">#FF2FBF71</color>
+    <color name="launcher_bg">#FF0E0F12</color>
+    <color name="black">#FF000000</color>
+    <color name="overlay">#99000000</color>
+    <color name="net_great">#FF2FBF71</color>
+    <color name="net_good">#FFF2B233</color>
+    <color name="net_bad">#FFE5252A</color>
+    <color name="net_none">#FF6B7079</color>
+</resources>
