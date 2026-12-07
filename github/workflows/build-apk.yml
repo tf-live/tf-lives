@@ -1,0 +1,69 @@
+name: Gerar APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Preparar chave de assinatura
+        run: base64 -d app/tflive-debug.keystore.b64 > app/tflive-debug.keystore
+
+      - name: Compilar APK
+        shell: bash
+        run: gradle assembleDebug --stacktrace 2>&1 | tee build.log
+
+      - name: Renomear APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk TF-Live.apk
+
+      - name: Guardar APK (artefato)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TF-Live-apk
+          path: TF-Live.apk
+
+      - name: Publicar em Releases (para baixar pelo celular)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: TF Live - build ${{ github.run_number }}
+          files: TF-Live.apk
+
+      - name: Registrar erro em issue (para correção)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          touch build.log
+          {
+            echo "Build ${{ github.run_number }} falhou (commit ${{ github.sha }})."
+            echo
+            echo "### Erros encontrados"
+            echo '```'
+            grep -nE "^e: |error:|What went wrong|Could not|Unresolved|FAILED|Execution failed|Caused by" build.log | head -80
+            echo '```'
+            echo
+            echo "### Final do log"
+            echo '```'
+            tail -120 build.log
+            echo '```'
+          } > issue.md
+          gh issue create --title "Falha no build ${{ github.run_number }}" --body-file issue.md
