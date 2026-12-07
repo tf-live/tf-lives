@@ -2,7 +2,7 @@ package br.com.tfeventos.tflive
 
 /**
  * Estado compartilhado entre o serviço de transmissão e a tela.
- * O serviço escreve; a tela lê a cada segundo.
+ * O serviço escreve; a tela lê a cada meio segundo.
  */
 object StreamState {
 
@@ -11,34 +11,47 @@ object StreamState {
     @Volatile var status: Status = Status.IDLE
     @Volatile var message: String = ""
     @Volatile var platform: String = ""
-    @Volatile var startedAtMs: Long = 0L      // quando o vídeo começou a ser lido
     @Volatile var durationMs: Long = 0L       // duração do arquivo
     @Volatile var loop: Boolean = false
     @Volatile var bitrateBps: Long = 0L       // taxa real de envio
     @Volatile var reconnects: Int = 0
+    @Volatile var liveSinceMs: Long = 0L      // quando a transmissão entrou no ar
+    @Volatile var clock: PlaybackClock? = null
+    @Volatile var lastPositionMs: Long = 0L   // posição guardada ao encerrar
 
     val isActive: Boolean
         get() = status == Status.CONNECTING || status == Status.LIVE || status == Status.RECONNECTING
 
-    fun elapsedMs(): Long =
-        if (startedAtMs == 0L) 0L else System.currentTimeMillis() - startedAtMs
+    val isPlaying: Boolean
+        get() = clock?.isPlaying == true
 
-    /** Posição atual no vídeo (considera o loop). */
+    /** Quanto do vídeo já foi transmitido (considera pausas e loop). */
     fun positionMs(): Long {
-        val e = elapsedMs()
+        val c = clock ?: return lastPositionMs
+        val p = c.positionUs() / 1000
         return when {
-            durationMs <= 0 -> e
-            loop -> e % durationMs
-            else -> e.coerceAtMost(durationMs)
+            durationMs <= 0 -> p
+            loop -> p % durationMs
+            else -> p.coerceAtMost(durationMs)
         }
     }
+
+    /** Quanto falta para o vídeo acabar (-1 se não dá para calcular). */
+    fun remainingMs(): Long =
+        if (durationMs > 0 && !loop) (durationMs - positionMs()).coerceAtLeast(0) else -1
+
+    /** Há quanto tempo a transmissão está no ar. */
+    fun liveForMs(): Long =
+        if (liveSinceMs == 0L) 0L else System.currentTimeMillis() - liveSinceMs
 
     fun reset() {
         status = Status.IDLE
         message = ""
-        startedAtMs = 0L
         bitrateBps = 0L
         reconnects = 0
+        liveSinceMs = 0L
+        clock = null
+        lastPositionMs = 0L
     }
 
     fun format(ms: Long): String {
