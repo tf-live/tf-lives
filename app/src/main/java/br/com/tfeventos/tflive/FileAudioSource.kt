@@ -45,7 +45,7 @@ class FileAudioSource(
     private var trackDurationUs = 0L
     private var outRate = 48000
     private var outChannels = 2
-    private var created = false
+    private var prepared = false
     private var thread: Thread? = null
 
     /** Transmissão plugada (null = só player/monitor). */
@@ -81,7 +81,7 @@ class FileAudioSource(
     ): Boolean {
         outRate = sampleRate
         outChannels = if (isStereo) 2 else 1
-        created = true
+        prepared = true
         if (extractor != null) return true   // já preparado
         try {
             val ex = MediaExtractor()
@@ -124,7 +124,7 @@ class FileAudioSource(
     /** Liga a leitura do áudio (player/monitor), com ou sem transmissão. */
     @Synchronized
     fun activate() {
-        if (running || !created) return
+        if (running || !prepared) return
         running = true
         thread = Thread({ audioLoop() }, "TFLive-audio").apply {
             priority = Thread.MAX_PRIORITY
@@ -389,6 +389,6 @@ class FileAudioSource(
         shutdownThread()
         try { extractor?.release() } catch (_: Exception) {}
         extractor = null
-        created = false
+        prepared = false
     }
 }
