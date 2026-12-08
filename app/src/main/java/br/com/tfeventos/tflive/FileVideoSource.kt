@@ -13,18 +13,16 @@ import com.pedro.encoder.input.sources.video.VideoSource
 
 /**
  * Lê o vídeo do arquivo e entrega os quadros no ritmo do [PlaybackClock].
- * - Antes do play: mostra o primeiro quadro.
- * - Pausado: o último quadro fica congelado.
+ * Funciona igual com ou sem transmissão (a prévia usa os mesmos quadros).
+ * - Parado: mostra o quadro da posição atual (congelado).
  * - Atrasado: descarta quadros para alcançar o relógio (mantém a sincronia).
- * - Cada quadro sai com o horário do sistema, o mesmo relógio usado pelo áudio.
+ * - No fim do arquivo: fica no último quadro esperando um "reiniciar".
+ * - Ao (re)começar, entra direto na posição do relógio (inclusive em loop).
  */
 class FileVideoSource(
     private val context: Context,
     private val uri: Uri,
-    private val clock: PlaybackClock,
-    private val loop: Boolean,
-    private val loopDurationUs: Long,
-    private val onEnd: () -> Unit
+    private val clock: PlaybackClock
 ) : VideoSource() {
 
     companion object {
@@ -39,7 +37,6 @@ class FileVideoSource(
     private var codec: MediaCodec? = null
     private var outSurface: Surface? = null
     private var thread: Thread? = null
-    private var startedOnce = false
 
     @Volatile
     private var running = false
@@ -47,12 +44,20 @@ class FileVideoSource(
     @Volatile
     private var seekRequestUs = -1L
 
-    /** Pede para o vídeo voltar para a posição informada (usado no "reiniciar"). */
+    /** Pede para o vídeo ir para a posição informada (usado no "reiniciar"). */
     fun requestSeek(positionUs: Long) {
         seekRequestUs = positionUs.coerceAtLeast(0)
     }
 
+    private fun loopLenUs(): Long {
+        val d = StreamState.durationMs * 1000L
+        return if (d > 0) d else durationUs
+    }
+
     override fun create(width: Int, height: Int, fps: Int, rotation: Int): Boolean {
+        // Pode ser chamado de novo (troca de qualidade antes de transmitir)
+        try { extractor?.release() } catch (_: Exception) {}
+        extractor = null
         return try {
             val ex = MediaExtractor()
             ex.setDataSource(context, uri, null)
@@ -87,9 +92,19 @@ class FileVideoSource(
         val ex = extractor ?: return
         val fmt = trackFormat ?: return
         try {
-            if (startedOnce) {
-                ex.seekTo(clock.positionUs(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            // Começa onde o relógio está (em loop, calcula a volta atual)
+            val pos = clock.positionUs()
+            val len = loopLenUs()
+            var offset = 0L
+            var seekPos = pos
+            if (StreamState.loop && len > 0 && pos >= len) {
+                offset = (pos / len) * len
+                seekPos = pos - offset
+            } else if (len > 0 && seekPos >= len) {
+                seekPos = len - 1   // no fim: mostra o último trecho em vez de tela preta
             }
+            seekRequestUs = -1L
+            ex.seekTo(seekPos, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val s = Surface(surfaceTexture)
             val c = MediaCodec.createDecoderByType(mime)
             c.configure(fmt, s, null, 0)
@@ -97,18 +112,16 @@ class FileVideoSource(
             outSurface = s
             codec = c
             running = true
-            startedOnce = true
-            thread = Thread({ decodeLoop(c, ex) }, "TFLive-video").apply { start() }
+            thread = Thread({ decodeLoop(c, ex, offset) }, "TFLive-video").apply { start() }
         } catch (e: Exception) {
             running = false
         }
     }
 
-    private fun decodeLoop(c: MediaCodec, ex: MediaExtractor) {
+    private fun decodeLoop(c: MediaCodec, ex: MediaExtractor, startOffsetUs: Long) {
         val info = MediaCodec.BufferInfo()
-        val loopLen = if (loopDurationUs > 0) loopDurationUs else durationUs
         var inputDone = false
-        var loopOffsetUs = 0L
+        var loopOffsetUs = startOffsetUs
         var firstFrame = true
         try {
             while (running) {
@@ -131,8 +144,9 @@ class FileVideoSource(
                         val buf = c.getInputBuffer(inIdx)
                         if (buf != null) {
                             var size = ex.readSampleData(buf, 0)
-                            if (size < 0 && loop && loopLen > 0) {
-                                loopOffsetUs += loopLen
+                            val len = loopLenUs()
+                            if (size < 0 && StreamState.loop && len > 0) {
+                                loopOffsetUs += len
                                 ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                                 size = ex.readSampleData(buf, 0)
                             }
@@ -152,15 +166,13 @@ class FileVideoSource(
                 if (outIdx >= 0) {
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                         c.releaseOutputBuffer(outIdx, false)
-                        // Espera um possível "reiniciar" antes de dar o vídeo por encerrado
-                        if (seekRequestUs >= 0) continue
-                        running = false
-                        onEnd()
-                        break
+                        // Fim do arquivo: fica no último quadro até pedirem para reiniciar
+                        while (running && seekRequestUs < 0) Thread.sleep(20)
+                        continue
                     }
                     val pts = info.presentationTimeUs
                     if (firstFrame) {
-                        // Mostra o primeiro quadro já, mesmo antes do play
+                        // Mostra já o quadro da posição atual, mesmo parado
                         c.releaseOutputBuffer(outIdx, System.nanoTime())
                         firstFrame = false
                         continue

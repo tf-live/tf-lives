@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -37,7 +38,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
-import com.pedro.library.generic.GenericStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -77,6 +77,8 @@ class MainActivity : AppCompatActivity() {
     // Controles
     private lateinit var btnPlay: MaterialButton
     private lateinit var btnRestart: MaterialButton
+    private lateinit var btnMonitor: MaterialButton
+    private lateinit var tvMonitorHint: TextView
     private lateinit var btnGo: MaterialButton
     private lateinit var btnSyncMinus: MaterialButton
     private lateinit var btnSyncPlus: MaterialButton
@@ -108,10 +110,10 @@ class MainActivity : AppCompatActivity() {
     // Prévia
     private var thumbBitmap: Bitmap? = null
     private var thumbToken = 0
-    private var previewMode = -1    // 0 = vazio, 1 = miniatura, 2 = ao vivo
+    private var previewMode = -1    // 0 = vazio, 1 = miniatura, 2 = player
     private var textureReady = false
-    private var previewSurface: Surface? = null
-    private var previewAttachedTo: GenericStream? = null
+    private var resumed = false
+    private var previewSurface: Surface? = null   // entregue ao Engine enquanto a tela está ativa
 
     // Medidor de internet
     private val netHistory = ArrayDeque<Int>()
@@ -165,6 +167,8 @@ class MainActivity : AppCompatActivity() {
         tvMessage = findViewById(R.id.tvMessage)
         btnPlay = findViewById(R.id.btnPlay)
         btnRestart = findViewById(R.id.btnRestart)
+        btnMonitor = findViewById(R.id.btnMonitor)
+        tvMonitorHint = findViewById(R.id.tvMonitorHint)
         btnGo = findViewById(R.id.btnGo)
         btnSyncMinus = findViewById(R.id.btnSyncMinus)
         btnSyncPlus = findViewById(R.id.btnSyncPlus)
@@ -194,10 +198,14 @@ class MainActivity : AppCompatActivity() {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 textureReady = true
                 previewMode = -1
+                attachPreview()
                 render()
             }
 
-            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                detachPreview()
+                attachPreview()
+            }
 
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                 detachPreview()
@@ -247,8 +255,10 @@ class MainActivity : AppCompatActivity() {
 
         // Opções
         swLoop.isChecked = prefs.getBoolean("loop", false)
+        StreamState.loop = swLoop.isChecked
         swLoop.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean("loop", checked).apply()
+            Engine.setLoop(checked)
         }
         swAutoPlay.isChecked = prefs.getBoolean("autoplay", false)
         swAutoPlay.setOnCheckedChangeListener { _, checked ->
@@ -264,6 +274,8 @@ class MainActivity : AppCompatActivity() {
         btnGo.setOnClickListener { onGoClicked() }
         btnPlay.setOnClickListener { onPlayClicked() }
         btnRestart.setOnClickListener { onRestartClicked() }
+        btnMonitor.setOnClickListener { onMonitorClicked() }
+        volumeControlStream = AudioManager.STREAM_MUSIC
         btnBattery.setOnClickListener { openBatterySettings() }
 
         // Último vídeo usado
@@ -278,19 +290,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        Engine.setUiVisible(true)
+    }
+
     override fun onResume() {
         super.onResume()
+        resumed = true
         previewMode = -1
+        attachPreview()
         ui.removeCallbacks(tick)
         ui.post(tick)
     }
 
     override fun onPause() {
         super.onPause()
+        resumed = false
         ui.removeCallbacks(tick)
         detachPreview()
         previewMode = -1
         savePlatformFields(platform)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Saiu do app sem transmitir: o vídeo pausa e o som do monitor para.
+        // (Girar a tela não conta.)
+        if (!isChangingConfigurations) Engine.setUiVisible(false)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // Fechou o app sem transmissão: solta o vídeo
+        if (isFinishing && !StreamState.isActive) Engine.release()
     }
 
     // ------------------------------------------------------------------
@@ -333,7 +366,17 @@ class MainActivity : AppCompatActivity() {
             tvVideo.setTextColor(getColor(R.color.white))
             prefs.edit().putString("video_uri", uri.toString()).apply()
             loadThumbnail(uri)
+            // Carrega no player (play/pausa e áudio funcionam antes de transmitir)
+            val err = Engine.load(this, uri, dur, videoW, videoH, chosenBitrateKbps(), swLoop.isChecked)
+            if (err != null) {
+                StreamState.message = err
+                if (fromPicker) toast(err)
+            } else if (fromPicker) {
+                StreamState.message = "Vídeo carregado. Dê play para conferir antes de transmitir."
+            }
+            previewMode = -1
         } catch (e: Exception) {
+            if (!StreamState.isActive) Engine.release()
             videoUri = null
             videoDurationMs = 0L
             videoShortSide = 0
@@ -394,14 +437,15 @@ class MainActivity : AppCompatActivity() {
     // Prévia (miniatura do arquivo ou o que está saindo ao vivo)
     // ------------------------------------------------------------------
     private fun updatePreview() {
-        val st = StreamState.stream
-        val live = StreamState.isActive && st != null
+        val playerOn = StreamState.isLoaded && previewSurface != null && StreamState.stream?.isOnPreview == true
         val mode = when {
-            live -> 2
+            playerOn -> 2
             thumbBitmap != null && videoUri != null -> 1
             else -> 0
         }
-        if (mode == 2) attachPreviewIfNeeded(st!!) else detachPreview()
+        if (mode == 2) {
+            tvPreviewBadge.text = if (StreamState.isActive) "SAINDO NA TRANSMISSÃO" else "PRÉVIA • FORA DO AR"
+        }
         if (mode == previewMode) return
         previewMode = mode
         when (mode) {
@@ -409,7 +453,6 @@ class MainActivity : AppCompatActivity() {
                 ivThumb.visibility = View.GONE
                 tvPreviewEmpty.visibility = View.GONE
                 tvPreviewBadge.visibility = View.VISIBLE
-                tvPreviewBadge.text = "SAINDO NA TRANSMISSÃO"
             }
             1 -> {
                 ivThumb.visibility = View.VISIBLE
@@ -427,32 +470,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun attachPreviewIfNeeded(st: GenericStream) {
-        if (previewAttachedTo === st) return
-        if (!textureReady) return
+    /** Entrega a tela de prévia para o player (quando a tela está ativa). */
+    private fun attachPreview() {
+        if (previewSurface != null || !resumed || !textureReady) return
         val tex = previewTexture.surfaceTexture ?: return
         val w = previewTexture.width
         val h = previewTexture.height
         if (w <= 0 || h <= 0) return
-        detachPreview()
         val surf = Surface(tex)
-        try {
-            st.startPreview(surf, w, h)
-            previewSurface = surf
-            previewAttachedTo = st
-        } catch (_: Throwable) {
-            try { surf.release() } catch (_: Throwable) {}
-        }
+        previewSurface = surf
+        Engine.setPreview(surf, w, h)
+        previewMode = -1
     }
 
     private fun detachPreview() {
-        val st = previewAttachedTo
-        previewAttachedTo = null
-        if (st != null) {
-            try { if (st.isOnPreview) st.stopPreview() } catch (_: Throwable) {}
-        }
-        try { previewSurface?.release() } catch (_: Throwable) {}
+        val surf = previewSurface ?: return
         previewSurface = null
+        Engine.setPreview(null, 0, 0)
+        try { surf.release() } catch (_: Throwable) {}
+        previewMode = -1
     }
 
     // ------------------------------------------------------------------
@@ -593,37 +629,52 @@ class MainActivity : AppCompatActivity() {
             else -> url.trimEnd('/') + "/" + key
         }
 
-        StreamState.reset()
+        if (!StreamState.isLoaded) {
+            val err = Engine.load(this, uri, videoDurationMs, videoW, videoH, chosenBitrateKbps(), swLoop.isChecked)
+            if (err != null) {
+                toast(err)
+                return
+            }
+            attachPreview()
+        }
+        StreamState.resetTransmission()
         StreamState.status = StreamState.Status.CONNECTING
         StreamState.message = "Preparando…"
-        StreamService.start(
-            this, uri, full, chosenBitrateKbps(), swLoop.isChecked, videoDurationMs,
-            platform, swAutoPlay.isChecked, videoW, videoH
-        )
+        StreamService.start(this, full, chosenBitrateKbps(), platform, swAutoPlay.isChecked)
         render()
     }
 
     private fun onPlayClicked() {
-        if (!StreamState.isActive) return
-        if (StreamState.isPlaying) StreamService.pause(this) else StreamService.play(this)
-        ui.postDelayed({ render() }, 150)
+        if (!StreamState.isLoaded) return
+        if (StreamState.isPlaying) Engine.pause() else Engine.play()
+        render()
     }
 
     private fun onRestartClicked() {
-        if (!StreamState.isActive) return
+        if (!StreamState.isLoaded) return
+        val msg = if (StreamState.isActive)
+            "A transmissão continua no ar. O vídeo volta para 00:00:00."
+        else "O vídeo volta para 00:00:00 (você está fora do ar)."
         MaterialAlertDialogBuilder(this)
             .setTitle("Reiniciar o vídeo do começo?")
-            .setMessage("A transmissão continua no ar. O vídeo volta para 00:00:00.")
+            .setMessage(msg)
             .setPositiveButton("Reiniciar e dar play") { _, _ ->
-                StreamService.restart(this, true)
+                Engine.restart(true)
                 ui.postDelayed({ render() }, 150)
             }
             .setNeutralButton("Voltar ao início parado") { _, _ ->
-                StreamService.restart(this, false)
+                Engine.restart(false)
                 ui.postDelayed({ render() }, 150)
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    /** Liga/desliga o som no celular. O áudio da transmissão não muda. */
+    private fun onMonitorClicked() {
+        if (!StreamState.isLoaded) return
+        Engine.setMonitor(!StreamState.monitorOn)
+        render()
     }
 
     // ------------------------------------------------------------------
@@ -715,17 +766,25 @@ class MainActivity : AppCompatActivity() {
     private fun render() {
         val s = StreamState
         val playing = s.isPlaying
-        val pos = if (s.status == StreamState.Status.IDLE) 0L else s.positionMs()
+        val pos = s.positionMs()
+        val player = when {
+            !s.isLoaded -> "escolha um vídeo"
+            playing -> "vídeo rodando"
+            s.atEnd() -> "vídeo no fim"
+            pos == 0L -> "vídeo no início"
+            else -> "vídeo pausado"
+        }
+        val offAir = "FORA DO AR • $player"
         val (label, colorRes) = when (s.status) {
-            StreamState.Status.IDLE -> "Pronto" to R.color.st_idle
+            StreamState.Status.IDLE -> offAir to R.color.st_idle
             StreamState.Status.CONNECTING -> "Conectando…" to R.color.st_connecting
             StreamState.Status.LIVE ->
                 if (playing) "AO VIVO • vídeo rodando" to R.color.st_live
                 else if (pos == 0L) "NO AR • aguardando play" to R.color.st_connecting
                 else "NO AR • vídeo pausado" to R.color.st_connecting
             StreamState.Status.RECONNECTING -> "Reconectando…" to R.color.st_connecting
-            StreamState.Status.FINISHED -> "Finalizado" to R.color.st_ok
-            StreamState.Status.ERROR -> "Erro" to R.color.tf_red
+            StreamState.Status.FINISHED -> "Live finalizada • $player" to R.color.st_ok
+            StreamState.Status.ERROR -> "Erro na live • $player" to R.color.tf_red
         }
         tvStatus.text = label
         dot.backgroundTintList = ColorStateList.valueOf(getColor(colorRes))
@@ -733,21 +792,20 @@ class MainActivity : AppCompatActivity() {
             (System.currentTimeMillis() / 500) % 2 == 0L) 0.25f else 1f
 
         // Tempo: já rodou / total, quanto falta e horário previsto de término
-        val dur = if (s.isActive || s.status == StreamState.Status.FINISHED) s.durationMs else videoDurationMs
+        val dur = if (s.isLoaded) s.durationMs else videoDurationMs
         tvTime.text = if (dur > 0) "${StreamState.format(pos)} / ${StreamState.format(dur)}"
         else StreamState.format(pos)
         progress.progress = if (dur > 0) ((pos * 1000) / dur).toInt().coerceIn(0, 1000) else 0
 
         val rem = if (dur > 0) (dur - pos).coerceAtLeast(0) else -1L
         tvRemaining.text = when {
-            s.isActive && s.loop -> "Em loop: sem horário de término"
+            s.isLoaded && s.loop -> "Em loop: sem horário de término"
             rem < 0 -> ""
-            s.isActive && playing -> {
+            playing -> {
                 val endAt = clockFormat.format(Date(System.currentTimeMillis() + rem))
                 "Faltam ${StreamState.format(rem)} • termina ~$endAt"
             }
-            s.isActive -> "Faltam ${StreamState.format(rem)} • parado"
-            s.status == StreamState.Status.IDLE -> "Duração do vídeo: ${StreamState.format(dur)}"
+            s.isLoaded -> "Faltam ${StreamState.format(rem)} • parado"
             else -> ""
         }
 
@@ -764,18 +822,37 @@ class MainActivity : AppCompatActivity() {
 
         // Botões
         val active = s.isActive
-        val canControl = s.status == StreamState.Status.LIVE || s.status == StreamState.Status.RECONNECTING
-        btnPlay.visibility = if (active) View.VISIBLE else View.GONE
-        btnRestart.visibility = if (active) View.VISIBLE else View.GONE
-        btnPlay.isEnabled = canControl
-        btnRestart.isEnabled = canControl && pos > 0
+        val loaded = s.isLoaded
+        val vis = if (loaded) View.VISIBLE else View.GONE
+        btnPlay.visibility = vis
+        findViewById<View>(R.id.rowPlayer).visibility = vis
+        tvMonitorHint.visibility = vis
+        btnPlay.isEnabled = loaded
+        btnRestart.isEnabled = loaded && pos > 0
         if (playing) {
             btnPlay.text = "⏸  PAUSAR VÍDEO"
             btnPlay.backgroundTintList = ColorStateList.valueOf(getColor(R.color.st_connecting))
         } else {
-            btnPlay.text = if (pos == 0L) "▶  DAR PLAY NO VÍDEO" else "▶  CONTINUAR VÍDEO"
+            btnPlay.text = when {
+                s.atEnd() -> "▶  DAR PLAY DE NOVO (do começo)"
+                pos == 0L -> "▶  DAR PLAY NO VÍDEO"
+                else -> "▶  CONTINUAR VÍDEO"
+            }
             btnPlay.backgroundTintList = ColorStateList.valueOf(getColor(R.color.st_ok))
         }
+        if (s.monitorOn) {
+            btnMonitor.text = "🎧  OUVINDO"
+            btnMonitor.backgroundTintList = ColorStateList.valueOf(getColor(R.color.monitor_on))
+            btnMonitor.strokeWidth = 0
+        } else {
+            btnMonitor.text = "🎧  OUVIR ÁUDIO"
+            btnMonitor.backgroundTintList = ColorStateList.valueOf(getColor(android.R.color.transparent))
+            btnMonitor.strokeWidth = (1 * resources.displayMetrics.density).toInt()
+        }
+        tvMonitorHint.text = if (s.monitorOn)
+            "Som tocando no celular/fone para você conferir. Toque em OUVINDO para desligar. O áudio da transmissão não muda."
+        else
+            "OUVIR toca o áudio do vídeo no celular/fone só para você. Ligar ou desligar não muda o áudio da transmissão."
         if (active) {
             btnGo.text = "ENCERRAR TRANSMISSÃO"
             btnGo.backgroundTintList = ColorStateList.valueOf(getColor(R.color.st_idle))

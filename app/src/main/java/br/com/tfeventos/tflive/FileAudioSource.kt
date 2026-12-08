@@ -1,7 +1,9 @@
 package br.com.tfeventos.tflive
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -19,13 +21,16 @@ import java.nio.ByteOrder
  * - se o áudio adiantar, espera (silêncio); se atrasar, pula amostras;
  * - aplica o ajuste fino de sincronia definido na tela (StreamState.audioOffsetMs);
  * - pausado ou antes do play, envia silêncio para a transmissão seguir estável.
+ *
+ * Funciona com ou sem transmissão: o player (Engine) liga/desliga a leitura com
+ * activate()/deactivate(); a transmissão só "pluga" e "despluga" (start/stop).
+ * O monitor (setMonitor) toca uma CÓPIA do áudio no celular: ligar ou desligar
+ * não muda nada no áudio que vai para a transmissão.
  */
 class FileAudioSource(
     private val context: Context,
     private val uri: Uri,
-    private val clock: PlaybackClock,
-    private val loop: Boolean,
-    private val loopDurationUs: Long
+    private val clock: PlaybackClock
 ) : AudioSource() {
 
     companion object {
@@ -40,19 +45,35 @@ class FileAudioSource(
     private var trackDurationUs = 0L
     private var outRate = 48000
     private var outChannels = 2
-    private var startedOnce = false
-    private var callback: GetMicrophoneData? = null
+    private var created = false
     private var thread: Thread? = null
+
+    /** Transmissão plugada (null = só player/monitor). */
+    @Volatile
+    private var callback: GetMicrophoneData? = null
 
     @Volatile
     private var running = false
 
     @Volatile
+    private var monitorOn = false
+
+    @Volatile
     private var seekRequestUs = -1L
 
-    /** Pede para o áudio voltar para a posição informada (usado no "reiniciar"). */
+    /** Pede para o áudio ir para a posição informada (usado no "reiniciar"). */
     fun requestSeek(positionUs: Long) {
         seekRequestUs = positionUs.coerceAtLeast(0)
+    }
+
+    /** Liga/desliga o som no celular. Não afeta o áudio da transmissão. */
+    fun setMonitor(on: Boolean) {
+        monitorOn = on
+    }
+
+    private fun loopLenUs(): Long {
+        val d = StreamState.durationMs * 1000L
+        return if (d > 0) d else trackDurationUs
     }
 
     override fun create(
@@ -60,6 +81,8 @@ class FileAudioSource(
     ): Boolean {
         outRate = sampleRate
         outChannels = if (isStereo) 2 else 1
+        created = true
+        if (extractor != null) return true   // já preparado
         try {
             val ex = MediaExtractor()
             ex.setDataSource(context, uri, null)
@@ -84,9 +107,24 @@ class FileAudioSource(
         return true
     }
 
+    /** A transmissão começou: passa a entregar o áudio para o encoder. */
     override fun start(getMicrophoneData: GetMicrophoneData) {
         callback = getMicrophoneData
-        if (running) return
+        activate()
+    }
+
+    /** A transmissão parou: desconecta do encoder, mas o player continua. */
+    override fun stop() {
+        callback = null
+    }
+
+    /** O "plugado na transmissão" é o que a biblioteca enxerga como rodando. */
+    override fun isRunning(): Boolean = callback != null
+
+    /** Liga a leitura do áudio (player/monitor), com ou sem transmissão. */
+    @Synchronized
+    fun activate() {
+        if (running || !created) return
         running = true
         thread = Thread({ audioLoop() }, "TFLive-audio").apply {
             priority = Thread.MAX_PRIORITY
@@ -94,13 +132,39 @@ class FileAudioSource(
         }
     }
 
+    /** Desliga a leitura (app fora da tela e sem transmissão). */
+    @Synchronized
+    fun deactivate() {
+        if (callback != null) return   // transmitindo: nunca para
+        shutdownThread()
+    }
+
+    @Synchronized
+    private fun shutdownThread() {
+        running = false
+        try { thread?.join(1500) } catch (_: Exception) {}
+        thread = null
+    }
+
     private fun audioLoop() {
         val ex = extractor
         val fmt = trackFormat
         var codec: MediaCodec? = null
+        // Começa onde o relógio está (em loop, calcula a volta atual)
+        val loopLen = loopLenUs()
+        var loopOffsetUs = 0L
+        run {
+            val pos = clock.positionUs()
+            var seekPos = pos
+            if (StreamState.loop && loopLen > 0 && pos >= loopLen) {
+                loopOffsetUs = (pos / loopLen) * loopLen
+                seekPos = pos - loopOffsetUs
+            }
+            seekRequestUs = -1L
+            try { ex?.seekTo(seekPos, MediaExtractor.SEEK_TO_CLOSEST_SYNC) } catch (_: Exception) {}
+        }
         if (ex != null && fmt != null) {
             try {
-                if (startedOnce) ex.seekTo(clock.positionUs(), MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 val c = MediaCodec.createDecoderByType(mime)
                 c.configure(fmt, null, null, 0)
                 c.start()
@@ -109,7 +173,6 @@ class FileAudioSource(
                 codec = null
             }
         }
-        startedOnce = true
 
         var srcRate = if (fmt != null && fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE))
             fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else outRate
@@ -117,14 +180,12 @@ class FileAudioSource(
             fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
         var pcmFloat = false
 
-        val loopLen = if (loopDurationUs > 0) loopDurationUs else trackDurationUs
         var resampler = Resampler()
         val fifo = ShortFifo(outRate * outChannels * 2)
         val fillTarget = outRate * outChannels / 2           // mantém ~0,5 s pronto
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
-        var loopOffsetUs = 0L
         var headUs = 0L            // tempo (PTS) da primeira amostra da fila
         var anchored = false       // headUs já foi definido pelo decoder?
         val samplesPerFrame = FRAME_BYTES / 2 / outChannels  // por canal
@@ -159,7 +220,7 @@ class FileAudioSource(
                             val buf = codec.getInputBuffer(inIdx)
                             if (buf != null) {
                                 var size = ex.readSampleData(buf, 0)
-                                if (size < 0 && loop && loopLen > 0) {
+                                if (size < 0 && StreamState.loop && loopLen > 0) {
                                     loopOffsetUs += loopLen
                                     ex.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                                     size = ex.readSampleData(buf, 0)
@@ -227,17 +288,83 @@ class FileAudioSource(
                     }
                     // Se ainda está adiantado, este bloco vai em silêncio (o áudio espera)
                 }
-                val bytes = ByteArray(block.size * 2)
-                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(block)
-                callback?.inputPCMData(Frame(bytes, 0, bytes.size, dueNs / 1000))
+                // Transmissão (se estiver plugada)
+                val cb = callback
+                if (cb != null) {
+                    val bytes = ByteArray(block.size * 2)
+                    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(block)
+                    cb.inputPCMData(Frame(bytes, 0, bytes.size, dueNs / 1000))
+                }
+                // Monitor no celular: uma cópia do mesmo áudio
+                if (monitorOn) {
+                    val t = track ?: openTrack().also { track = it }
+                    if (t != null) {
+                        val under = t.underrunCount
+                        if (under != lastUnderruns) {
+                            // Faltou áudio no alto-falante: recria uma folga de ~60 ms
+                            lastUnderruns = under
+                            t.write(ShortArray(outRate * outChannels * 60 / 1000), 0, outRate * outChannels * 60 / 1000, AudioTrack.WRITE_NON_BLOCKING)
+                        }
+                        t.write(block, 0, block.size, AudioTrack.WRITE_NON_BLOCKING)
+                    }
+                } else if (track != null) {
+                    closeTrack()
+                }
                 emitted += samplesPerFrame
             }
         } catch (_: InterruptedException) {
         } catch (_: Exception) {
         } finally {
+            closeTrack()
             try { codec?.stop() } catch (_: Exception) {}
             try { codec?.release() } catch (_: Exception) {}
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Monitor (AudioTrack) — só usado pela thread de áudio
+    // ------------------------------------------------------------------
+    private var track: AudioTrack? = null
+    private var lastUnderruns = 0
+
+    private fun openTrack(): AudioTrack? {
+        return try {
+            val mask = if (outChannels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+            val min = AudioTrack.getMinBufferSize(outRate, mask, AudioFormat.ENCODING_PCM_16BIT)
+            val size = maxOf(min, outRate * outChannels * 2 / 4)   // ~250 ms de espaço
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(outRate)
+                        .setChannelMask(mask)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build()
+                )
+                .setBufferSizeInBytes(size)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            // Folga inicial de ~60 ms para não picotar
+            val cushion = outRate * outChannels * 60 / 1000
+            t.write(ShortArray(cushion), 0, cushion, AudioTrack.WRITE_NON_BLOCKING)
+            t.play()
+            lastUnderruns = t.underrunCount
+            t
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun closeTrack() {
+        val t = track ?: return
+        track = null
+        try { t.pause(); t.flush() } catch (_: Throwable) {}
+        try { t.release() } catch (_: Throwable) {}
     }
 
     private fun readSamples(bb: ByteBuffer, isFloat: Boolean): ShortArray {
@@ -256,16 +383,12 @@ class FileAudioSource(
         }
     }
 
-    override fun stop() {
-        running = false
-        try { thread?.join(1500) } catch (_: Exception) {}
-        thread = null
-    }
-
+    /** Fim de tudo (vídeo trocado ou app encerrado). */
     override fun release() {
+        callback = null
+        shutdownThread()
         try { extractor?.release() } catch (_: Exception) {}
         extractor = null
+        created = false
     }
-
-    override fun isRunning(): Boolean = running
 }

@@ -17,4 +17,5 @@
     <color name="net_good">#FFF2B233</color>
     <color name="net_bad">#FFE5252A</color>
     <color name="net_none">#FF6B7079</color>
+    <color name="monitor_on">#FF2B6CB0</color>
 </resources>
