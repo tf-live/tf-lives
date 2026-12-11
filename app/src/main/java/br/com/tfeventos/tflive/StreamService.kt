@@ -142,7 +142,7 @@ class StreamService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             val ch = NotificationChannel(CHANNEL_ID, "Transmissão", NotificationManager.IMPORTANCE_LOW)
-            ch.description = "Mostra a transmissão em andamento"
+            ch.description = "Mostra a transmissão do TF INSTAT LIVE em andamento"
             nm.createNotificationChannel(ch)
         }
         ServiceCompat.startForeground(
@@ -159,11 +159,15 @@ class StreamService : Service() {
             StreamState.Status.RECONNECTING -> "Reconectando… • ${s.platform}"
             else -> "Conectando… • ${s.platform}"
         }
-        val pos = StreamState.format(s.positionMs())
-        val rem = s.remainingMs()
-        val text = if (s.durationMs > 0 && !s.loop)
-            "$pos / ${StreamState.format(s.durationMs)} • faltam ${StreamState.format(rem)}"
-        else pos
+        val name = Program.titles.getOrElse(s.curSlot) { "Vídeo" }
+        val pass = if (s.curPass > 1) " (${s.curPass}ª vez)" else ""
+        val pos = "${StreamState.format(s.curPosMs)} / ${StreamState.format(s.curDurMs)}"
+        val prog = when {
+            s.programRemainingMs < 0 -> " • looping infinito"
+            s.programRemainingMs > 0 -> " • programa: faltam ${StreamState.format(s.programRemainingMs)}"
+            else -> ""
+        }
+        val text = "$name$pass • $pos$prog"
 
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java)

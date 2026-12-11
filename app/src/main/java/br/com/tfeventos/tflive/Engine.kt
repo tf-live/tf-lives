@@ -1,7 +1,6 @@
 package br.com.tfeventos.tflive
 
 import android.content.Context
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
@@ -9,8 +8,9 @@ import com.pedro.common.ConnectChecker
 import com.pedro.library.generic.GenericStream
 
 /**
- * Motor do app: um "player" do vídeo que funciona SEMPRE, com ou sem transmissão.
- * - Play / pausa / reiniciar a qualquer momento.
+ * Motor do app: um "player" do PROGRAMA (Abertura → Principal → Encerramento) que funciona
+ * sempre, com ou sem transmissão.
+ * - Play / pausa / reiniciar / próximo / ir para um vídeo a qualquer momento.
  * - Prévia na tela e monitor de áudio no celular (não mexe no áudio da live).
  * - Transmitir = ligar o envio RTMP em cima do que o player está mostrando.
  * Tudo roda na thread principal (as chamadas vêm da tela e do serviço).
@@ -27,11 +27,9 @@ object Engine : ConnectChecker {
 
     private var stream: GenericStream? = null
     private var clock: PlaybackClock? = null
-    private var video: FileVideoSource? = null
-    private var audio: FileAudioSource? = null
+    private var video: ProgramVideoSource? = null
+    private var audio: ProgramAudioSource? = null
 
-    var loadedUri: Uri? = null
-        private set
     private var prepW = 0
     private var prepH = 0
     private var preparedKbps = 0
@@ -47,6 +45,7 @@ object Engine : ConnectChecker {
     private var autoPlayDone = false
     private var stopping = false
     private var endHandled = false
+    private var playToken = 0
 
     /** O serviço é avisado quando a transmissão termina (para sair do primeiro plano). */
     var onTransmissionEnded: (() -> Unit)? = null
@@ -55,37 +54,56 @@ object Engine : ConnectChecker {
         get() = stream?.isStreaming == true
 
     // ------------------------------------------------------------------
-    // Carregar / liberar o vídeo
+    // Montar / soltar o motor
     // ------------------------------------------------------------------
 
-    /** Carrega o vídeo no player. Retorna null se deu certo, ou a mensagem de erro. */
-    fun load(
-        context: Context, uri: Uri, durationMs: Long, srcW: Int, srcH: Int, bitrateKbps: Int, loop: Boolean
-    ): String? {
-        StreamState.loop = loop
-        if (uri == loadedUri && stream != null) return null
-        if (isStreaming) return "Encerre a transmissão antes de trocar o vídeo."
-        release()
+    /**
+     * Deixa o motor pronto para os vídeos escolhidos. Cria na primeira vez; fora do ar,
+     * ajusta a resolução se o vídeo de referência (o Principal) mudou.
+     * Retorna null se deu certo, ou a mensagem de erro.
+     */
+    fun refresh(context: Context, bitrateKbps: Int): String? {
+        val ref = Program.referenceMedia()
+        if (ref == null) {
+            if (!isStreaming) release()
+            return null
+        }
+        val (w, h) = streamSize(ref.width, ref.height)
+        val s = stream
+        if (s == null) return create(context, w, h, bitrateKbps)
+        if (!isStreaming && (w != prepW || h != prepH)) {
+            val hadPreview = s.isOnPreview
+            try { if (hadPreview) s.stopPreview() } catch (_: Throwable) {}
+            val ok = try { s.prepareVideo(w, h, preparedKbps * 1000, FPS, 2, 0) } catch (_: Throwable) { false }
+            if (ok) {
+                prepW = w
+                prepH = h
+            }
+            applyPreview()
+            if (!ok) return "Não consegui preparar o vídeo nessa resolução (${w}×$h)."
+        }
+        return null
+    }
 
-        val (w, h) = streamSize(srcW, srcH)
+    private fun create(context: Context, w: Int, h: Int, bitrateKbps: Int): String? {
+        val app = context.applicationContext
         val clk = PlaybackClock()
-        StreamState.durationMs = durationMs
-        val v = FileVideoSource(context.applicationContext, uri, clk)
-        val a = FileAudioSource(context.applicationContext, uri, clk)
+        val v = ProgramVideoSource(app, clk)
+        val a = ProgramAudioSource(app, clk)
         val s = try {
-            GenericStream(context.applicationContext, this, v, a)
+            GenericStream(app, this, v, a)
         } catch (e: Throwable) {
             return "Erro ao iniciar o motor de vídeo: ${e.message}"
         }
         val videoOk = try { s.prepareVideo(w, h, bitrateKbps * 1000, FPS, 2, 0) } catch (_: Throwable) { false }
         if (!videoOk) {
             try { s.release() } catch (_: Throwable) {}
-            return "Não consegui abrir esse vídeo. O formato pode não ser suportado pelo aparelho. Tente um MP4 H.264."
+            return "Não consegui preparar o vídeo (${w}×$h). Tente um MP4 H.264 de até 1080p."
         }
         val audioOk = try { s.prepareAudio(AUDIO_RATE, true, AUDIO_BITRATE) } catch (_: Throwable) { false }
         if (!audioOk) {
             try { s.release() } catch (_: Throwable) {}
-            return "Não consegui preparar o áudio desse vídeo."
+            return "Não consegui preparar o áudio."
         }
         // Continua desenhando o quadro parado durante a pausa
         try { s.getGlInterface().setForceRender(true, FPS) } catch (_: Throwable) {}
@@ -95,14 +113,13 @@ object Engine : ConnectChecker {
         clock = clk
         video = v
         audio = a
-        loadedUri = uri
         prepW = w
         prepH = h
         preparedKbps = bitrateKbps
         endHandled = false
         StreamState.clock = clk
         StreamState.stream = s
-        StreamState.lastPositionMs = 0L
+        Program.jump(Program.firstSlotWithMedia(), clk)
         a.setMonitor(StreamState.monitorOn)
         if (uiVisible) a.activate()
         applyPreview()
@@ -111,13 +128,13 @@ object Engine : ConnectChecker {
         return null
     }
 
-    /** Solta tudo (vídeo trocado ou app fechado sem transmissão). */
+    /** Solta tudo (sem vídeos, ou app fechado sem transmissão). */
     fun release() {
         main.removeCallbacks(ticker)
+        playToken++
         val s = stream
         stream = null
         StreamState.stream = null
-        StreamState.lastPositionMs = StreamState.positionMs()
         clock?.pause()
         if (s != null) {
             try { if (s.isStreaming) s.stopStream() } catch (_: Throwable) {}
@@ -128,11 +145,12 @@ object Engine : ConnectChecker {
         clock = null
         video = null
         audio = null
-        loadedUri = null
         StreamState.clock = null
+        StreamState.resetPlayer()
+        Program.clearTimeline()
     }
 
-    /** Resolução da transmissão: a do vídeo, limitada a 1080p e com números pares. */
+    /** Resolução da transmissão: a do vídeo de referência, limitada a 1080p e com números pares. */
     private fun streamSize(srcW: Int, srcH: Int): Pair<Int, Int> {
         if (srcW <= 0 || srcH <= 0) return 1280 to 720
         val landscape = srcW >= srcH
@@ -144,6 +162,29 @@ object Engine : ConnectChecker {
         w -= w % 2
         h -= h % 2
         return w.coerceAtLeast(2) to h.coerceAtLeast(2)
+    }
+
+    // ------------------------------------------------------------------
+    // Vídeos do programa
+    // ------------------------------------------------------------------
+
+    /**
+     * Um espaço ganhou/perdeu/trocou de vídeo. Fora do ar: se o programa ainda está no
+     * começo, ou se mexeram no vídeo que está tocando, volta para o começo do programa.
+     * No ar: só vale para quando o programa chegar nesse espaço.
+     */
+    fun onSlotChanged(slot: Int) {
+        val c = clock ?: return
+        if (isStreaming) return
+        val first = Program.firstSlotWithMedia()
+        if (first < 0) return
+        val cur = Program.playAt(c.positionUs())
+        val atStart = !c.isPlaying && cur != null && cur.index == 0 && cur.pass == 1 && c.positionUs() == 0L
+        if (cur == null || atStart || StreamState.programEnded || cur.slot == slot ||
+            Program.slots[cur.slot].media == null
+        ) {
+            jumpTo(first, false)
+        }
     }
 
     // ------------------------------------------------------------------
@@ -179,6 +220,7 @@ object Engine : ConnectChecker {
         if (visible) {
             audio?.activate()
         } else if (!isStreaming) {
+            playToken++
             clock?.pause()
             audio?.deactivate()
         }
@@ -190,8 +232,8 @@ object Engine : ConnectChecker {
 
     fun play() {
         val c = clock ?: return
-        if (StreamState.atEnd()) {
-            restart(true)
+        if (StreamState.programEnded) {
+            restartProgram(true)
             return
         }
         audio?.activate()
@@ -201,27 +243,54 @@ object Engine : ConnectChecker {
 
     fun pause() {
         val c = clock ?: return
+        playToken++
         c.pause()
         StreamState.message = if (isStreaming)
             "Vídeo pausado. A transmissão continua no ar com a imagem parada."
         else "Vídeo pausado."
     }
 
-    /** Volta o vídeo para o começo (com ou sem play logo em seguida). */
-    fun restart(playAfter: Boolean) {
+    /** Vai para o começo do espaço [slot] (com ou sem play logo em seguida). */
+    fun jumpTo(slot: Int, playAfter: Boolean) {
         val c = clock ?: return
-        c.pause()
-        c.seekTo(0)
-        video?.requestSeek(0)
-        audio?.requestSeek(0)
+        if (Program.jump(slot, c) == null) return
         endHandled = false
+        StreamState.programEnded = false
+        updateNow()
+        val token = ++playToken
         if (playAfter) {
-            StreamState.message = "Vídeo reiniciado do começo."
-            // Espera o leitor voltar ao começo antes de soltar o play
-            main.postDelayed({ clock?.play() }, 400)
-        } else {
-            StreamState.message = "Vídeo voltou para o começo e está parado."
+            // Espera os leitores abrirem o vídeo antes de soltar o play
+            main.postDelayed({
+                if (token == playToken && clock === c) {
+                    audio?.activate()
+                    c.play()
+                }
+            }, 400)
         }
+    }
+
+    /** Volta para o começo do vídeo que está tocando. */
+    fun restartCurrent(playAfter: Boolean) {
+        val slot = StreamState.curSlot.takeIf { it >= 0 } ?: Program.firstSlotWithMedia()
+        jumpTo(slot, playAfter)
+        StreamState.message = if (playAfter) "Reiniciado do começo: ${title(slot)}." else "Voltou para o começo (parado): ${title(slot)}."
+    }
+
+    /** Volta para o começo do programa (primeiro vídeo). */
+    fun restartProgram(playAfter: Boolean) {
+        val first = Program.firstSlotWithMedia()
+        jumpTo(first, playAfter)
+        StreamState.message = if (playAfter) "Programa reiniciado do começo." else "Programa voltou para o começo e está parado."
+    }
+
+    /** Pula para o próximo vídeo do programa (mantém tocando se estava tocando). */
+    fun skipToNext(): Boolean {
+        val n = Program.nextSlotWithMedia(StreamState.curSlot)
+        if (n < 0) return false
+        val wasPlaying = StreamState.isPlaying
+        jumpTo(n, wasPlaying)
+        StreamState.message = "Pulou para: ${title(n)}."
+        return true
     }
 
     fun setMonitor(on: Boolean) {
@@ -230,36 +299,59 @@ object Engine : ConnectChecker {
         if (on) audio?.activate()
     }
 
-    fun setLoop(loop: Boolean) {
-        StreamState.loop = loop
+    private fun title(slot: Int) = Program.titles.getOrElse(slot) { "Vídeo" }
+
+    /** Atualiza o estado na hora (sem esperar o vigia). */
+    private fun updateNow() {
+        val c = clock ?: return
+        val pos = c.positionUs()
+        val p = Program.playAt(pos)
+        if (p != null) {
+            StreamState.curSlot = p.slot
+            StreamState.curPass = p.pass
+            StreamState.curPosMs = ((pos - p.startUs) / 1000).coerceIn(0L, p.media.durationMs)
+            StreamState.curDurMs = p.media.durationMs
+        } else {
+            StreamState.curSlot = -1
+            StreamState.curPass = 1
+            StreamState.curPosMs = 0L
+            StreamState.curDurMs = 0L
+        }
+        val rem = Program.remainingUs(pos)
+        StreamState.programRemainingMs = if (rem < 0) -1L else rem / 1000
     }
 
-    /** Vigia o fim do vídeo (sem loop): para no último quadro; se estiver no ar, encerra a live. */
+    /** Vigia: qual vídeo está tocando, quanto falta e o fim do programa. */
     private val ticker = object : Runnable {
         override fun run() {
             val c = clock ?: return
-            val dur = StreamState.durationMs
-            if (!StreamState.loop && dur > 0 && c.positionUs() / 1000 >= dur) {
+            val pos = c.positionUs()
+            val p = Program.playAt(pos)
+            if (p != null && Program.isLast(p) && pos >= p.endUs) {
+                // Fim do programa: para no último quadro
                 c.pause()
-                c.seekTo(dur * 1000)
+                c.seekTo(p.endUs)
+                StreamState.programEnded = true
                 if (!endHandled) {
                     endHandled = true
                     if (isStreaming) {
-                        StreamState.message = "Vídeo terminou. Encerrando a transmissão…"
+                        StreamState.message = "O programa terminou. Encerrando a transmissão…"
                         // Dá 2 s para os últimos quadros saírem antes de encerrar
                         main.postDelayed({
-                            if (isStreaming && StreamState.atEnd()) {
-                                stopTransmission(StreamState.Status.FINISHED, "Vídeo terminou. Transmissão finalizada.")
+                            if (isStreaming && StreamState.programEnded) {
+                                stopTransmission(StreamState.Status.FINISHED, "O programa terminou. Transmissão finalizada.")
                             }
                         }, 2000)
                     } else {
-                        StreamState.message = "Vídeo chegou ao fim."
+                        StreamState.message = "O programa chegou ao fim."
                     }
                 }
-            } else if (endHandled && !StreamState.atEnd()) {
+            } else {
+                StreamState.programEnded = false
                 endHandled = false
             }
-            main.postDelayed(this, 250)
+            updateNow()
+            main.postDelayed(this, 100)
         }
     }
 
@@ -269,12 +361,12 @@ object Engine : ConnectChecker {
 
     /** Liga o envio RTMP em cima do player. Retorna null se começou, ou a mensagem de erro. */
     fun startTransmission(url: String, bitrateKbps: Int, platform: String, autoPlayOnConnect: Boolean): String? {
-        val s = stream ?: return "Escolha um vídeo primeiro."
+        val s = stream ?: return "Escolha pelo menos um vídeo primeiro."
         if (s.isStreaming) return null
         stopping = false
 
-        // Vídeo já no fim: volta para o começo parado (fluxo: entra no ar e dá o play)
-        if (StreamState.atEnd()) restart(false)
+        // Programa já no fim: volta para o começo parado (fluxo: entra no ar e dá o play)
+        if (StreamState.programEnded) restartProgram(false)
 
         // Qualidade diferente da preparada: prepara de novo (precisa parar a prévia um instante)
         if (bitrateKbps != preparedKbps) {
@@ -315,13 +407,17 @@ object Engine : ConnectChecker {
         stopping = true
         val s = stream
         try { if (s?.isStreaming == true) s.stopStream() } catch (_: Throwable) {}
-        if (status == StreamState.Status.ERROR) clock?.pause()
+        if (status == StreamState.Status.ERROR) {
+            playToken++
+            clock?.pause()
+        }
         StreamState.status = status
         StreamState.message = msg
         StreamState.bitrateBps = 0L
         // A biblioteca pode ter parado a prévia junto: religa
         applyPreview()
         if (!uiVisible) {
+            playToken++
             clock?.pause()
             audio?.deactivate()
         }
@@ -351,7 +447,7 @@ object Engine : ConnectChecker {
                 StreamState.message = when {
                     StreamState.reconnects > 0 -> "Reconectado (${StreamState.reconnects}x)."
                     StreamState.isPlaying -> "No ar • vídeo rodando."
-                    StreamState.positionMs() == 0L -> "No ar, mostrando o primeiro quadro. Toque em DAR PLAY quando quiser começar."
+                    StreamState.atProgramStart() -> "No ar, mostrando o primeiro quadro. Toque em DAR PLAY quando quiser começar."
                     else -> "No ar • vídeo pausado. Toque em CONTINUAR quando quiser."
                 }
             }

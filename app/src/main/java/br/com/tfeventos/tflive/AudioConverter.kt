@@ -68,57 +68,75 @@ class Resampler {
         v.coerceIn(-32768f, 32767f).toInt().toShort()
 }
 
-/** Fila circular de amostras PCM 16 bits. */
-class ShortFifo(initialCapacity: Int) {
-    private var buf = ShortArray(initialCapacity.coerceAtLeast(1024))
-    private var readPos = 0
-    private var writePos = 0
-    var size = 0
-        private set
+/**
+ * Fila de áudio com horário: cada pedaço guarda o horário (no programa) da primeira amostra.
+ * [fill] monta um bloco com o áudio do horário pedido — copia o áudio contínuo e só corrige
+ * (silêncio ou pulo) quando ele sai da janela de tolerância. Não depende de Android (testável).
+ */
+class AudioTimeline(
+    private val rate: Int,
+    private val channels: Int,
+    private val aheadTolUs: Long = 15_000L,
+    private val behindTolUs: Long = 30_000L
+) {
+    private class Chunk(val startUs: Long, val data: ShortArray) {
+        var read = 0   // amostras já usadas (contando todos os canais)
+    }
 
-    fun write(data: ShortArray) {
-        if (data.isEmpty()) return
-        if (size + data.size > buf.size) grow(size + data.size)
-        for (v in data) {
-            buf[writePos] = v
-            writePos = (writePos + 1) % buf.size
+    private val queue = ArrayDeque<Chunk>()
+
+    fun add(startUs: Long, data: ShortArray) {
+        if (data.isNotEmpty()) queue.addLast(Chunk(startUs, data))
+    }
+
+    fun clear() = queue.clear()
+
+    fun isEmpty() = queue.isEmpty()
+
+    /** Horário do fim do áudio já preparado (ou [fallback] se a fila está vazia). */
+    fun endUs(fallback: Long): Long {
+        val last = queue.lastOrNull() ?: return fallback
+        return last.startUs + (last.data.size / channels) * 1_000_000L / rate
+    }
+
+    /** Preenche [block] (já zerado) com o áudio que começa no horário [targetUs]. */
+    fun fill(block: ShortArray, targetUs: Long) {
+        val frames = block.size / channels
+        var pos = 0
+        var guard = 0
+        var catchingUp = false   // começou a pular: vai até o ponto exato (não só até a tolerância)
+        while (pos < frames && guard++ < 256) {
+            val c = queue.firstOrNull() ?: break
+            val cFrames = c.data.size / channels
+            val readF = c.read / channels
+            if (readF >= cFrames) {
+                queue.removeFirst()
+                continue
+            }
+            val headUs = c.startUs + readF * 1_000_000L / rate
+            val wantUs = targetUs + pos * 1_000_000L / rate
+            val diff = headUs - wantUs
+            if (diff > aheadTolUs) {
+                // Áudio ainda no futuro: silêncio até ele
+                val n = minOf(frames - pos, (diff * rate / 1_000_000L).toInt())
+                if (n <= 0) break
+                pos += n
+                continue
+            }
+            if (diff < -behindTolUs || (catchingUp && diff < -1_000L)) {
+                // Áudio atrasado: pula até alcançar
+                catchingUp = true
+                val skip = minOf(cFrames - readF, ((-diff) * rate / 1_000_000L).toInt().coerceAtLeast(1))
+                c.read += skip * channels
+                if (c.read >= c.data.size) queue.removeFirst()
+                continue
+            }
+            catchingUp = false
+            val n = minOf(frames - pos, cFrames - readF)
+            System.arraycopy(c.data, c.read, block, pos * channels, n * channels)
+            c.read += n * channels
+            pos += n
+            if (c.read >= c.data.size) queue.removeFirst()
         }
-        size += data.size
-    }
-
-    /** Lê até dst.size amostras; o que faltar fica em silêncio (zero). Retorna quantas leu. */
-    fun read(dst: ShortArray): Int {
-        val n = minOf(size, dst.size)
-        for (i in 0 until n) {
-            dst[i] = buf[readPos]
-            readPos = (readPos + 1) % buf.size
-        }
-        for (i in n until dst.size) dst[i] = 0
-        size -= n
-        return n
-    }
-
-    /** Descarta até n amostras do começo da fila. Retorna quantas descartou. */
-    fun skip(n: Int): Int {
-        val k = minOf(size, n.coerceAtLeast(0))
-        readPos = (readPos + k) % buf.size
-        size -= k
-        return k
-    }
-
-    fun clear() {
-        readPos = 0
-        writePos = 0
-        size = 0
-    }
-
-    private fun grow(min: Int) {
-        var cap = buf.size * 2
-        while (cap < min) cap *= 2
-        val nb = ShortArray(cap)
-        for (i in 0 until size) nb[i] = buf[(readPos + i) % buf.size]
-        buf = nb
-        readPos = 0
-        writePos = size
     }
 }

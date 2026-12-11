@@ -13,8 +13,8 @@ android {
         applicationId = "br.com.tfeventos.tflive"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "5"
+        versionCode = 6
+        versionName = "6"
     }
 
     // Chave fixa: assim cada nova versão instala por cima da anterior sem desinstalar

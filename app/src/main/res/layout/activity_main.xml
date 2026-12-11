@@ -17,7 +17,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="TF Live"
+            android:text="TF INSTAT LIVE"
             android:textColor="@color/white"
             android:textSize="28sp"
             android:textStyle="bold" />
@@ -26,7 +26,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="12dp"
-            android:text="Transmitir vídeo gravado via RTMP"
+            android:text="Abertura • Principal • Encerramento via RTMP"
             android:textColor="@color/muted"
             android:textSize="14sp" />
 
@@ -67,7 +67,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_gravity="center"
-                        android:text="Escolha um vídeo para ver a prévia"
+                        android:text="Escolha os vídeos para ver a prévia"
                         android:textColor="@color/muted"
                         android:textSize="14sp" />
 
@@ -114,10 +114,11 @@
                 </LinearLayout>
 
                 <TextView
-                    android:layout_width="wrap_content"
+                    android:id="@+id/tvNowLabel"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Já rodou / duração total"
+                    android:text="Vídeo atual"
                     android:textColor="@color/muted"
                     android:textSize="13sp" />
 
@@ -148,6 +149,14 @@
                     android:fontFamily="monospace"
                     android:textColor="@color/white"
                     android:textSize="16sp" />
+
+                <TextView
+                    android:id="@+id/tvProgram"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="@color/white"
+                    android:textSize="15sp" />
 
                 <TextView
                     android:id="@+id/tvLive"
@@ -205,7 +214,7 @@
             android:id="@+id/btnPlay"
             android:layout_width="match_parent"
             android:layout_height="68dp"
-            android:text="▶  DAR PLAY NO VÍDEO"
+            android:text="▶  DAR PLAY"
             android:textColor="@color/white"
             android:textSize="18sp"
             android:textStyle="bold"
@@ -213,7 +222,7 @@
             app:backgroundTint="@color/st_ok"
             app:cornerRadius="14dp" />
 
-        <!-- Reiniciar + monitor de áudio (funcionam com ou sem transmissão) -->
+        <!-- Reiniciar + próximo (funcionam com ou sem transmissão) -->
         <LinearLayout
             android:id="@+id/rowPlayer"
             android:layout_width="match_parent"
@@ -238,7 +247,7 @@
                 app:cornerRadius="14dp" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnMonitor"
+                android:id="@+id/btnNext"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
                 android:layout_height="56dp"
@@ -247,11 +256,25 @@
                 android:maxLines="1"
                 android:paddingStart="4dp"
                 android:paddingEnd="4dp"
-                android:text="🎧  OUVIR ÁUDIO"
+                android:text="PRÓXIMO  ⏭"
                 android:textColor="@color/white"
                 android:textSize="15sp"
                 app:cornerRadius="14dp" />
         </LinearLayout>
+
+        <!-- Monitor de áudio no celular (não muda o áudio da transmissão) -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMonitor"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="6dp"
+            android:maxLines="1"
+            android:text="🎧  OUVIR ÁUDIO"
+            android:textColor="@color/white"
+            android:textSize="15sp"
+            android:visibility="gone"
+            app:cornerRadius="14dp" />
 
         <TextView
             android:id="@+id/tvMonitorHint"
@@ -311,7 +334,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:gravity="center"
-                        android:text="áudio +80 ms"
+                        android:text="áudio +0 ms"
                         android:textColor="@color/white"
                         android:textSize="17sp"
                         android:textStyle="bold" />
@@ -335,7 +358,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- 1. Vídeo -->
+        <!-- 1. Vídeos do programa -->
         <com.google.android.material.card.MaterialCardView
             style="@style/TFCard"
             android:layout_width="match_parent"
@@ -349,42 +372,27 @@
 
                 <TextView
                     style="@style/TFSection"
-                    android:text="1. Vídeo" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnGallery"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="56dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:text="Galeria"
-                        android:textSize="16sp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnFiles"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="56dp"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="Arquivos"
-                        android:textSize="16sp" />
-                </LinearLayout>
+                    android:layout_marginBottom="4dp"
+                    android:text="1. Vídeos do programa" />
 
                 <TextView
-                    android:id="@+id/tvVideo"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:text="Nenhum vídeo escolhido"
+                    android:text="Tocam em sequência, sozinhos: Abertura → Principal → Encerramento. Abertura e Encerramento são opcionais. Com o looping ligado, o vídeo repete antes de passar para o próximo."
                     android:textColor="@color/muted"
-                    android:textSize="14sp" />
+                    android:textSize="13sp" />
+
+                <include
+                    android:id="@+id/slot0"
+                    layout="@layout/item_slot" />
+
+                <include
+                    android:id="@+id/slot1"
+                    layout="@layout/item_slot" />
+
+                <include
+                    android:id="@+id/slot2"
+                    layout="@layout/item_slot" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -533,18 +541,10 @@
                     android:textSize="13sp" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/swLoop"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="Repetir o vídeo em loop"
-                    android:textColor="@color/white"
-                    android:textSize="15sp" />
-
-                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/swAutoPlay"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
                     android:text="Dar play sozinho assim que conectar"
                     android:textColor="@color/white"
                     android:textSize="15sp" />

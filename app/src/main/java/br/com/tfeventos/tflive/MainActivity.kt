@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
         private const val P_OTHER = "Outro"
         private const val YOUTUBE_URL = "rtmp://a.rtmp.youtube.com/live2"
         private const val AUDIO_KBPS = 160
+        private const val MAX_TIMES = 99
     }
 
     private enum class NetLevel { NONE, BAD, GOOD, GREAT }
@@ -65,9 +66,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPreviewBadge: TextView
     private lateinit var dot: View
     private lateinit var tvStatus: TextView
+    private lateinit var tvNowLabel: TextView
     private lateinit var tvTime: TextView
     private lateinit var progress: ProgressBar
     private lateinit var tvRemaining: TextView
+    private lateinit var tvProgram: TextView
     private lateinit var tvLive: TextView
     private lateinit var netDot: View
     private lateinit var tvNet: TextView
@@ -76,7 +79,9 @@ class MainActivity : AppCompatActivity() {
 
     // Controles
     private lateinit var btnPlay: MaterialButton
+    private lateinit var rowPlayer: View
     private lateinit var btnRestart: MaterialButton
+    private lateinit var btnNext: MaterialButton
     private lateinit var btnMonitor: MaterialButton
     private lateinit var tvMonitorHint: TextView
     private lateinit var btnGo: MaterialButton
@@ -85,9 +90,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvSync: TextView
 
     // Configuração
-    private lateinit var btnGallery: MaterialButton
-    private lateinit var btnFiles: MaterialButton
-    private lateinit var tvVideo: TextView
+    private lateinit var slotUis: List<SlotUi>
     private lateinit var tgPlatform: MaterialButtonToggleGroup
     private lateinit var tilUrl: TextInputLayout
     private lateinit var tilKey: TextInputLayout
@@ -96,19 +99,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPlatformHint: TextView
     private lateinit var tgBitrate: MaterialButtonToggleGroup
     private lateinit var tvBitrateHint: TextView
-    private lateinit var swLoop: MaterialSwitch
     private lateinit var swAutoPlay: MaterialSwitch
     private lateinit var btnBattery: MaterialButton
 
-    private var videoUri: Uri? = null
-    private var videoDurationMs = 0L
-    private var videoShortSide = 0
-    private var videoW = 0          // largura de exibição (já considerando rotação)
-    private var videoH = 0
     private var platform = P_YOUTUBE
 
     // Prévia
     private var thumbBitmap: Bitmap? = null
+    private var thumbUri: Uri? = null
     private var thumbToken = 0
     private var previewMode = -1    // 0 = vazio, 1 = miniatura, 2 = player
     private var textureReady = false
@@ -129,16 +127,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Os controles de um espaço de vídeo (Abertura, Principal, Encerramento). */
+    private inner class SlotUi(val index: Int, val root: View) {
+        val title: TextView = root.findViewById(R.id.slotTitle)
+        val badge: TextView = root.findViewById(R.id.slotBadge)
+        val info: TextView = root.findViewById(R.id.slotInfo)
+        val gallery: MaterialButton = root.findViewById(R.id.slotGallery)
+        val files: MaterialButton = root.findViewById(R.id.slotFiles)
+        val remove: MaterialButton = root.findViewById(R.id.slotRemove)
+        val loop: MaterialSwitch = root.findViewById(R.id.slotLoop)
+        val loopRow: View = root.findViewById(R.id.slotLoopRow)
+        val minus: MaterialButton = root.findViewById(R.id.slotMinus)
+        val times: TextView = root.findViewById(R.id.slotTimes)
+        val plus: MaterialButton = root.findViewById(R.id.slotPlus)
+        val infinite: MaterialButton = root.findViewById(R.id.slotInfinite)
+        val loopHint: TextView = root.findViewById(R.id.slotLoopHint)
+        val goto: MaterialButton = root.findViewById(R.id.slotGoto)
+        var active = false
+    }
+
     // Galeria (seletor de fotos e vídeos do Android)
     private val pickFromGallery =
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) setVideo(uri, fromPicker = true)
+            if (uri != null) setSlotVideo(prefs.getInt("pending_slot", Program.MAIN), uri)
         }
 
     // Arquivos do aparelho (Downloads, pastas, cartão SD, Drive…)
     private val pickFromFiles =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) setVideo(uri, fromPicker = true)
+            if (uri != null) setSlotVideo(prefs.getInt("pending_slot", Program.MAIN), uri)
         }
 
     private val askNotifications =
@@ -157,25 +174,26 @@ class MainActivity : AppCompatActivity() {
         tvPreviewBadge = findViewById(R.id.tvPreviewBadge)
         dot = findViewById(R.id.dot)
         tvStatus = findViewById(R.id.tvStatus)
+        tvNowLabel = findViewById(R.id.tvNowLabel)
         tvTime = findViewById(R.id.tvTime)
         progress = findViewById(R.id.progress)
         tvRemaining = findViewById(R.id.tvRemaining)
+        tvProgram = findViewById(R.id.tvProgram)
         tvLive = findViewById(R.id.tvLive)
         netDot = findViewById(R.id.netDot)
         tvNet = findViewById(R.id.tvNet)
         tvNetDetail = findViewById(R.id.tvNetDetail)
         tvMessage = findViewById(R.id.tvMessage)
         btnPlay = findViewById(R.id.btnPlay)
+        rowPlayer = findViewById(R.id.rowPlayer)
         btnRestart = findViewById(R.id.btnRestart)
+        btnNext = findViewById(R.id.btnNext)
         btnMonitor = findViewById(R.id.btnMonitor)
         tvMonitorHint = findViewById(R.id.tvMonitorHint)
         btnGo = findViewById(R.id.btnGo)
         btnSyncMinus = findViewById(R.id.btnSyncMinus)
         btnSyncPlus = findViewById(R.id.btnSyncPlus)
         tvSync = findViewById(R.id.tvSync)
-        btnGallery = findViewById(R.id.btnGallery)
-        btnFiles = findViewById(R.id.btnFiles)
-        tvVideo = findViewById(R.id.tvVideo)
         tgPlatform = findViewById(R.id.tgPlatform)
         tilUrl = findViewById(R.id.tilUrl)
         tilKey = findViewById(R.id.tilKey)
@@ -184,9 +202,13 @@ class MainActivity : AppCompatActivity() {
         tvPlatformHint = findViewById(R.id.tvPlatformHint)
         tgBitrate = findViewById(R.id.tgBitrate)
         tvBitrateHint = findViewById(R.id.tvBitrateHint)
-        swLoop = findViewById(R.id.swLoop)
         swAutoPlay = findViewById(R.id.swAutoPlay)
         btnBattery = findViewById(R.id.btnBattery)
+        slotUis = listOf(
+            SlotUi(0, findViewById(R.id.slot0)),
+            SlotUi(1, findViewById(R.id.slot1)),
+            SlotUi(2, findViewById(R.id.slot2))
+        )
 
         // Prévia sempre em 16:9
         previewFrame.post {
@@ -217,20 +239,6 @@ class MainActivity : AppCompatActivity() {
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
         }
 
-        // Vídeo
-        btnGallery.setOnClickListener {
-            if (StreamState.isActive) return@setOnClickListener
-            pickFromGallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-        }
-        btnFiles.setOnClickListener {
-            if (StreamState.isActive) return@setOnClickListener
-            try {
-                pickFromFiles.launch(arrayOf("video/*"))
-            } catch (_: Exception) {
-                toast("Não encontrei o gerenciador de arquivos do aparelho.")
-            }
-        }
-
         // Plataforma
         platform = prefs.getString("platform", P_YOUTUBE) ?: P_YOUTUBE
         tgPlatform.check(idForPlatform(platform))
@@ -254,12 +262,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Opções
-        swLoop.isChecked = prefs.getBoolean("loop", false)
-        StreamState.loop = swLoop.isChecked
-        swLoop.setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putBoolean("loop", checked).apply()
-            Engine.setLoop(checked)
-        }
         swAutoPlay.isChecked = prefs.getBoolean("autoplay", false)
         swAutoPlay.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean("autoplay", checked).apply()
@@ -274,12 +276,19 @@ class MainActivity : AppCompatActivity() {
         btnGo.setOnClickListener { onGoClicked() }
         btnPlay.setOnClickListener { onPlayClicked() }
         btnRestart.setOnClickListener { onRestartClicked() }
+        btnNext.setOnClickListener { onNextClicked() }
         btnMonitor.setOnClickListener { onMonitorClicked() }
         volumeControlStream = AudioManager.STREAM_MUSIC
         btnBattery.setOnClickListener { openBatterySettings() }
 
-        // Último vídeo usado
-        prefs.getString("video_uri", null)?.let { setVideo(Uri.parse(it), fromPicker = false) }
+        // Vídeos do programa
+        migrateOldPrefs()
+        restoreSlots()
+        setupSlots()
+        if (Program.hasAnyMedia() && !StreamState.isLoaded) {
+            Engine.refresh(this, chosenBitrateKbps())?.let { StreamState.message = it }
+        }
+        loadThumbnail()
         updateBitrateHint()
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -322,81 +331,217 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // Fechou o app sem transmissão: solta o vídeo
+        // Fechou o app sem transmissão: solta os vídeos
         if (isFinishing && !StreamState.isActive) Engine.release()
     }
 
     // ------------------------------------------------------------------
-    // Vídeo
+    // Vídeos do programa (3 espaços)
     // ------------------------------------------------------------------
-    private fun setVideo(uri: Uri, fromPicker: Boolean) {
-        if (fromPicker) {
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) {
+
+    /** Versões antigas tinham 1 vídeo só: ele vira o Principal. */
+    private fun migrateOldPrefs() {
+        val old = prefs.getString("video_uri", null) ?: return
+        val e = prefs.edit()
+        if (prefs.getString("slot1_uri", null) == null) {
+            e.putString("slot1_uri", old)
+            if (prefs.getBoolean("loop", false)) {
+                e.putBoolean("slot1_loop", true).putBoolean("slot1_inf", true)
             }
         }
+        e.remove("video_uri").remove("loop").apply()
+    }
+
+    /** Lê os vídeos e o looping salvos (se o app acabou de abrir). */
+    private fun restoreSlots() {
+        for (i in 0 until Program.COUNT) {
+            val s = Program.slots[i]
+            s.loopOn = prefs.getBoolean("slot${i}_loop", false)
+            s.loopTimes = prefs.getInt("slot${i}_times", 2).coerceIn(2, MAX_TIMES)
+            s.loopInfinite = prefs.getBoolean("slot${i}_inf", false)
+        }
+        if (Program.hasAnyMedia()) return   // app já estava rodando (ex.: girou a tela)
+        for (i in 0 until Program.COUNT) {
+            val u = prefs.getString("slot${i}_uri", null) ?: continue
+            val m = readMedia(Uri.parse(u))
+            if (m != null) Program.slots[i].media = m
+            else prefs.edit().remove("slot${i}_uri").apply()
+        }
+    }
+
+    private fun setupSlots() {
+        for (su in slotUis) {
+            val i = su.index
+            val s = Program.slots[i]
+            su.title.text = "${i + 1} • ${Program.titles[i].uppercase(Locale.getDefault())}" +
+                if (i == Program.MAIN) "" else "  (opcional)"
+            su.gallery.setOnClickListener { pickFor(i, true) }
+            su.files.setOnClickListener { pickFor(i, false) }
+            su.remove.setOnClickListener { onRemoveSlot(i) }
+            su.loop.isChecked = s.loopOn
+            su.loop.setOnCheckedChangeListener { _, checked ->
+                s.loopOn = checked
+                saveLoop(i)
+                render()
+            }
+            su.minus.setOnClickListener {
+                s.loopTimes = if (s.loopInfinite) s.loopTimes else (s.loopTimes - 1).coerceAtLeast(2)
+                s.loopInfinite = false
+                saveLoop(i)
+                render()
+            }
+            su.plus.setOnClickListener {
+                s.loopTimes = if (s.loopInfinite) s.loopTimes else (s.loopTimes + 1).coerceAtMost(MAX_TIMES)
+                s.loopInfinite = false
+                saveLoop(i)
+                render()
+            }
+            su.infinite.setOnClickListener {
+                s.loopInfinite = !s.loopInfinite
+                saveLoop(i)
+                render()
+            }
+            su.goto.setOnClickListener { onGotoSlot(i) }
+        }
+    }
+
+    private fun saveLoop(i: Int) {
+        val s = Program.slots[i]
+        prefs.edit()
+            .putBoolean("slot${i}_loop", s.loopOn)
+            .putInt("slot${i}_times", s.loopTimes)
+            .putBoolean("slot${i}_inf", s.loopInfinite)
+            .apply()
+    }
+
+    private fun pickFor(slot: Int, gallery: Boolean) {
+        if (StreamState.isActive && slot == StreamState.curSlot) {
+            toast("Esse vídeo está no ar agora. Troque depois que ele terminar.")
+            return
+        }
+        prefs.edit().putInt("pending_slot", slot).apply()
+        if (gallery) {
+            pickFromGallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        } else {
+            try {
+                pickFromFiles.launch(arrayOf("video/*"))
+            } catch (_: Exception) {
+                toast("Não encontrei o gerenciador de arquivos do aparelho.")
+            }
+        }
+    }
+
+    /** Lê as informações do vídeo (duração, tamanho, áudio). null se não der para usar. */
+    private fun readMedia(uri: Uri): SlotMedia? {
         val mmr = MediaMetadataRetriever()
-        try {
+        return try {
             mmr.setDataSource(this, uri)
             val hasVideo = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
-            if (!hasVideo) throw IllegalStateException("sem vídeo")
             val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val vertical = rot == 90 || rot == 270
-
-            videoUri = uri
-            videoDurationMs = dur
-            videoShortSide = minOf(w, h)
-            videoW = if (vertical) h else w
-            videoH = if (vertical) w else h
-
-            val sb = StringBuilder()
-            sb.append(displayName(uri)).append('\n')
-            sb.append("${videoW}×${videoH} • duração ${StreamState.format(dur)}")
-            if (videoShortSide > 1080) {
-                sb.append("\n⚠ Vídeo acima de 1080p: vai ser transmitido em 1080p. Se o celular engasgar, exporte em 1080p.")
+            if (!hasVideo || dur <= 0L) {
+                null
+            } else {
+                val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val vertical = rot == 90 || rot == 270
+                val hasAudio = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+                SlotMedia(uri, displayName(uri), dur, if (vertical) h else w, if (vertical) w else h, hasAudio)
             }
-            if (vertical) {
-                sb.append("\n⚠ Vídeo gravado na vertical: faça um teste antes da live oficial.")
-            }
-            tvVideo.text = sb.toString()
-            tvVideo.setTextColor(getColor(R.color.white))
-            prefs.edit().putString("video_uri", uri.toString()).apply()
-            loadThumbnail(uri)
-            // Carrega no player (play/pausa e áudio funcionam antes de transmitir)
-            val err = Engine.load(this, uri, dur, videoW, videoH, chosenBitrateKbps(), swLoop.isChecked)
-            if (err != null) {
-                StreamState.message = err
-                if (fromPicker) toast(err)
-            } else if (fromPicker) {
-                StreamState.message = "Vídeo carregado. Dê play para conferir antes de transmitir."
-            }
-            previewMode = -1
-        } catch (e: Exception) {
-            if (!StreamState.isActive) Engine.release()
-            videoUri = null
-            videoDurationMs = 0L
-            videoShortSide = 0
-            videoW = 0
-            videoH = 0
-            thumbBitmap = null
-            previewMode = -1
-            tvVideo.text = "Nenhum vídeo escolhido"
-            tvVideo.setTextColor(getColor(R.color.muted))
-            prefs.edit().remove("video_uri").apply()
-            if (fromPicker) toast("Não consegui ler esse vídeo. Tente outro arquivo.")
+        } catch (_: Exception) {
+            null
         } finally {
             try { mmr.release() } catch (_: Exception) {}
         }
-        updateBitrateHint()
     }
 
-    /** Gera a miniatura do vídeo (quadro de 1 s) em segundo plano. */
-    private fun loadThumbnail(uri: Uri) {
+    private fun setSlotVideo(slot: Int, uri: Uri) {
+        if (slot !in 0 until Program.COUNT) return
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
+        if (StreamState.isActive && slot == StreamState.curSlot) {
+            toast("Esse vídeo está no ar agora. Troque depois que ele terminar.")
+            return
+        }
+        val m = readMedia(uri)
+        if (m == null) {
+            toast("Não consegui ler esse vídeo. Tente outro arquivo (de preferência MP4 H.264).")
+            return
+        }
+        Program.slots[slot].media = m
+        prefs.edit().putString("slot${slot}_uri", uri.toString()).apply()
+        val err = Engine.refresh(this, chosenBitrateKbps())
+        if (err != null) {
+            StreamState.message = err
+            toast(err)
+        } else {
+            StreamState.message = "${Program.titles[slot]}: ${m.name} carregado." +
+                if (StreamState.isActive) "" else " Dê play para conferir antes de transmitir."
+        }
+        Engine.onSlotChanged(slot)
+        attachPreview()
+        previewMode = -1
+        loadThumbnail()
+        updateBitrateHint()
+        render()
+    }
+
+    private fun onRemoveSlot(slot: Int) {
+        if (Program.slots[slot].media == null) return
+        if (StreamState.isActive && slot == StreamState.curSlot) {
+            toast("Esse vídeo está no ar agora. Ele não pode ser tirado.")
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Tirar o vídeo ${ofSlot(slot)}?")
+            .setMessage("O espaço fica vazio e o programa pula ele.")
+            .setPositiveButton("Tirar") { _, _ ->
+                Program.slots[slot].media = null
+                prefs.edit().remove("slot${slot}_uri").apply()
+                Engine.refresh(this, chosenBitrateKbps())?.let { StreamState.message = it }
+                Engine.onSlotChanged(slot)
+                previewMode = -1
+                loadThumbnail()
+                updateBitrateHint()
+                render()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun onGotoSlot(slot: Int) {
+        if (Program.slots[slot].media == null || !StreamState.isLoaded) return
+        val go = {
+            Engine.jumpTo(slot, StreamState.isPlaying)
+            StreamState.message = "Foi para: ${Program.titles[slot]}."
+            ui.postDelayed({ render() }, 150)
+        }
+        if (StreamState.isActive) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Ir para ${withArt(slot)} agora?")
+                .setMessage("O vídeo atual será cortado no ar.")
+                .setPositiveButton("Ir agora") { _, _ -> go() }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        } else {
+            go()
+        }
+    }
+
+    /** Miniatura do primeiro vídeo do programa (aparece até o player abrir). */
+    private fun loadThumbnail() {
+        val first = Program.firstSlotWithMedia()
+        val uri = if (first >= 0) Program.slots[first].media?.uri else null
+        if (uri == thumbUri && (uri == null || thumbBitmap != null)) return
+        thumbUri = uri
         val token = ++thumbToken
+        if (uri == null) {
+            thumbBitmap = null
+            previewMode = -1
+            return
+        }
         Thread {
             var bmp: Bitmap? = null
             val r = MediaMetadataRetriever()
@@ -434,13 +579,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Prévia (miniatura do arquivo ou o que está saindo ao vivo)
+    // Prévia (miniatura do arquivo ou o que está saindo)
     // ------------------------------------------------------------------
     private fun updatePreview() {
         val playerOn = StreamState.isLoaded && previewSurface != null && StreamState.stream?.isOnPreview == true
         val mode = when {
             playerOn -> 2
-            thumbBitmap != null && videoUri != null -> 1
+            thumbBitmap != null && Program.hasAnyMedia() -> 1
             else -> 0
         }
         if (mode == 2) {
@@ -555,11 +700,14 @@ class MainActivity : AppCompatActivity() {
             "3500" -> 3500
             "4500" -> 4500
             "6000" -> 6000
-            else -> when {
-                videoShortSide >= 1080 -> 4500
-                videoShortSide >= 720 -> 2500
-                videoShortSide > 0 -> 1500
-                else -> 4500
+            else -> {
+                val side = Program.referenceMedia()?.shortSide ?: 0
+                when {
+                    side >= 1080 -> 4500
+                    side >= 720 -> 2500
+                    side > 0 -> 1500
+                    else -> 4500
+                }
             }
         }
     }
@@ -569,7 +717,7 @@ class MainActivity : AppCompatActivity() {
         val mbps = "%.1f".format(kbps / 1000.0).replace('.', ',')
         val auto = bitrateKeyForId(tgBitrate.checkedButtonId) == "auto"
         tvBitrateHint.text = if (auto)
-            "Automático: $mbps Mbps para esse vídeo. Sua internet precisa de pelo menos o dobro de upload."
+            "Automático: $mbps Mbps para o vídeo principal. Sua internet precisa de pelo menos o dobro de upload."
         else
             "$mbps Mbps. Sua internet precisa de pelo menos o dobro de upload."
     }
@@ -590,7 +738,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Iniciar / play / reiniciar / encerrar
+    // Iniciar / play / reiniciar / próximo / encerrar
     // ------------------------------------------------------------------
     private fun onGoClicked() {
         if (StreamState.isActive) {
@@ -603,9 +751,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val uri = videoUri
-        if (uri == null) {
-            toast("Escolha um vídeo primeiro.")
+        if (!Program.hasAnyMedia()) {
+            toast("Escolha pelo menos o vídeo principal.")
             return
         }
         val url = etUrl.text?.toString()?.trim().orEmpty()
@@ -630,7 +777,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (!StreamState.isLoaded) {
-            val err = Engine.load(this, uri, videoDurationMs, videoW, videoH, chosenBitrateKbps(), swLoop.isChecked)
+            val err = Engine.refresh(this, chosenBitrateKbps())
             if (err != null) {
                 toast(err)
                 return
@@ -652,22 +799,45 @@ class MainActivity : AppCompatActivity() {
 
     private fun onRestartClicked() {
         if (!StreamState.isLoaded) return
-        val msg = if (StreamState.isActive)
-            "A transmissão continua no ar. O vídeo volta para 00:00:00."
-        else "O vídeo volta para 00:00:00 (você está fora do ar)."
+        val cur = StreamState.curSlot
+        val first = Program.firstSlotWithMedia()
+        val items = arrayOf<CharSequence>(
+            "▶  Reiniciar ${withArt(cur)} e dar play",
+            "⏸  Voltar ao início ${ofSlot(cur)} (parado)",
+            "⏮  Voltar ao começo do programa: ${slotName(first)} (parado)"
+        )
         MaterialAlertDialogBuilder(this)
-            .setTitle("Reiniciar o vídeo do começo?")
-            .setMessage(msg)
-            .setPositiveButton("Reiniciar e dar play") { _, _ ->
-                Engine.restart(true)
-                ui.postDelayed({ render() }, 150)
-            }
-            .setNeutralButton("Voltar ao início parado") { _, _ ->
-                Engine.restart(false)
+            .setTitle(if (StreamState.isActive) "Reiniciar (a live continua no ar)" else "Reiniciar")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> Engine.restartCurrent(true)
+                    1 -> Engine.restartCurrent(false)
+                    else -> Engine.restartProgram(false)
+                }
                 ui.postDelayed({ render() }, 150)
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    private fun onNextClicked() {
+        if (!StreamState.isLoaded) return
+        val n = Program.nextSlotWithMedia(StreamState.curSlot)
+        if (n < 0) return
+        val go = {
+            Engine.skipToNext()
+            ui.postDelayed({ render() }, 150)
+        }
+        if (StreamState.isActive) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Pular para ${withArt(n)} agora?")
+                .setMessage("O vídeo atual será cortado no ar.")
+                .setPositiveButton("Pular") { _, _ -> go() }
+                .setNegativeButton("Cancelar", null)
+                .show()
+        } else {
+            go()
+        }
     }
 
     /** Liga/desliga o som no celular. O áudio da transmissão não muda. */
@@ -763,25 +933,46 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
     // Tela de status
     // ------------------------------------------------------------------
+    private fun slotName(i: Int) = Program.titles.getOrElse(i) { "vídeo" }
+
+    /** "a Abertura" / "o Principal" / "o Encerramento" */
+    private fun withArt(i: Int) = (if (i == 0) "a " else "o ") + slotName(i)
+
+    /** "da Abertura" / "do Principal" / "do Encerramento" */
+    private fun ofSlot(i: Int) = (if (i == 0) "da " else "do ") + slotName(i)
+
+    /** "2ª de 3 vezes" / "4ª vez (looping infinito)" para o vídeo atual. */
+    private fun passText(slot: Int, pass: Int): String {
+        val s = Program.slots.getOrNull(slot) ?: return ""
+        return when {
+            s.loopOn && s.loopInfinite -> "${pass}ª vez (looping infinito)"
+            s.loopOn && pass <= s.loopTimes -> "${pass}ª de ${s.loopTimes} vezes"
+            pass > 1 -> "${pass}ª vez"
+            else -> ""
+        }
+    }
+
     private fun render() {
         val s = StreamState
         val playing = s.isPlaying
-        val pos = s.positionMs()
+        val loaded = s.isLoaded
+        val cur = s.curSlot
+        val atStart = s.atProgramStart()
         val player = when {
-            !s.isLoaded -> "escolha um vídeo"
-            playing -> "vídeo rodando"
-            s.atEnd() -> "vídeo no fim"
-            pos == 0L -> "vídeo no início"
-            else -> "vídeo pausado"
+            !Program.hasAnyMedia() -> "escolha os vídeos"
+            !loaded -> "preparando"
+            s.programEnded -> "programa terminou"
+            playing -> "rodando: ${slotName(cur)}"
+            atStart -> "no início"
+            else -> "pausado: ${slotName(cur)}"
         }
-        val offAir = "FORA DO AR • $player"
         val (label, colorRes) = when (s.status) {
-            StreamState.Status.IDLE -> offAir to R.color.st_idle
+            StreamState.Status.IDLE -> "FORA DO AR • $player" to R.color.st_idle
             StreamState.Status.CONNECTING -> "Conectando…" to R.color.st_connecting
             StreamState.Status.LIVE ->
-                if (playing) "AO VIVO • vídeo rodando" to R.color.st_live
-                else if (pos == 0L) "NO AR • aguardando play" to R.color.st_connecting
-                else "NO AR • vídeo pausado" to R.color.st_connecting
+                if (playing) "AO VIVO • ${slotName(cur)}" to R.color.st_live
+                else if (atStart) "NO AR • aguardando play" to R.color.st_connecting
+                else "NO AR • pausado" to R.color.st_connecting
             StreamState.Status.RECONNECTING -> "Reconectando…" to R.color.st_connecting
             StreamState.Status.FINISHED -> "Live finalizada • $player" to R.color.st_ok
             StreamState.Status.ERROR -> "Erro na live • $player" to R.color.tf_red
@@ -791,22 +982,26 @@ class MainActivity : AppCompatActivity() {
         dot.alpha = if (s.status == StreamState.Status.LIVE && playing &&
             (System.currentTimeMillis() / 500) % 2 == 0L) 0.25f else 1f
 
-        // Tempo: já rodou / total, quanto falta e horário previsto de término
-        val dur = if (s.isLoaded) s.durationMs else videoDurationMs
-        tvTime.text = if (dur > 0) "${StreamState.format(pos)} / ${StreamState.format(dur)}"
-        else StreamState.format(pos)
-        progress.progress = if (dur > 0) ((pos * 1000) / dur).toInt().coerceIn(0, 1000) else 0
-
-        val rem = if (dur > 0) (dur - pos).coerceAtLeast(0) else -1L
-        tvRemaining.text = when {
-            s.isLoaded && s.loop -> "Em loop: sem horário de término"
-            rem < 0 -> ""
-            playing -> {
-                val endAt = clockFormat.format(Date(System.currentTimeMillis() + rem))
-                "Faltam ${StreamState.format(rem)} • termina ~$endAt"
+        // Vídeo atual: já rodou / duração, quanto falta, e o programa inteiro
+        if (loaded && cur >= 0) {
+            val pt = passText(cur, s.curPass)
+            tvNowLabel.text = "Vídeo atual: ${slotName(cur)}" + if (pt.isNotEmpty()) " • $pt" else ""
+            tvTime.text = "${StreamState.format(s.curPosMs)} / ${StreamState.format(s.curDurMs)}"
+            progress.progress = if (s.curDurMs > 0) ((s.curPosMs * 1000) / s.curDurMs).toInt().coerceIn(0, 1000) else 0
+            tvRemaining.text = "Faltam ${StreamState.format((s.curDurMs - s.curPosMs).coerceAtLeast(0))} deste vídeo"
+            val rem = s.programRemainingMs
+            tvProgram.text = when {
+                rem < 0 -> "Programa: looping infinito ligado • sem horário de término"
+                s.programEnded -> "Programa: terminou"
+                playing -> "Programa: faltam ${StreamState.format(rem)} • termina ~${clockFormat.format(Date(System.currentTimeMillis() + rem))}"
+                else -> "Programa: faltam ${StreamState.format(rem)} • parado"
             }
-            s.isLoaded -> "Faltam ${StreamState.format(rem)} • parado"
-            else -> ""
+        } else {
+            tvNowLabel.text = "Vídeo atual"
+            tvTime.text = "00:00:00 / 00:00:00"
+            progress.progress = 0
+            tvRemaining.text = ""
+            tvProgram.text = ""
         }
 
         tvLive.text = if (s.isActive) {
@@ -820,28 +1015,31 @@ class MainActivity : AppCompatActivity() {
         renderNet()
         updatePreview()
 
-        // Botões
+        // Botões do player
         val active = s.isActive
-        val loaded = s.isLoaded
         val vis = if (loaded) View.VISIBLE else View.GONE
         btnPlay.visibility = vis
-        findViewById<View>(R.id.rowPlayer).visibility = vis
+        rowPlayer.visibility = vis
+        btnMonitor.visibility = vis
         tvMonitorHint.visibility = vis
         btnPlay.isEnabled = loaded
-        btnRestart.isEnabled = loaded && pos > 0
+        btnRestart.isEnabled = loaded
+        val next = Program.nextSlotWithMedia(cur)
+        btnNext.isEnabled = loaded && next >= 0
+        btnNext.text = if (next >= 0) "${slotName(next).uppercase(Locale.getDefault())}  ⏭" else "PRÓXIMO  ⏭"
         if (playing) {
-            btnPlay.text = "⏸  PAUSAR VÍDEO"
+            btnPlay.text = "⏸  PAUSAR"
             btnPlay.backgroundTintList = ColorStateList.valueOf(getColor(R.color.st_connecting))
         } else {
             btnPlay.text = when {
-                s.atEnd() -> "▶  DAR PLAY DE NOVO (do começo)"
-                pos == 0L -> "▶  DAR PLAY NO VÍDEO"
-                else -> "▶  CONTINUAR VÍDEO"
+                s.programEnded -> "▶  DAR PLAY DE NOVO (do começo)"
+                atStart -> "▶  DAR PLAY"
+                else -> "▶  CONTINUAR"
             }
             btnPlay.backgroundTintList = ColorStateList.valueOf(getColor(R.color.st_ok))
         }
         if (s.monitorOn) {
-            btnMonitor.text = "🎧  OUVINDO"
+            btnMonitor.text = "🎧  OUVINDO (toque para desligar)"
             btnMonitor.backgroundTintList = ColorStateList.valueOf(getColor(R.color.monitor_on))
             btnMonitor.strokeWidth = 0
         } else {
@@ -850,9 +1048,9 @@ class MainActivity : AppCompatActivity() {
             btnMonitor.strokeWidth = (1 * resources.displayMetrics.density).toInt()
         }
         tvMonitorHint.text = if (s.monitorOn)
-            "Som tocando no celular/fone para você conferir. Toque em OUVINDO para desligar. O áudio da transmissão não muda."
+            "Som tocando no celular/fone só para você conferir. O áudio da transmissão não muda."
         else
-            "OUVIR toca o áudio do vídeo no celular/fone só para você. Ligar ou desligar não muda o áudio da transmissão."
+            "OUVIR toca o áudio no celular/fone só para você. Ligar ou desligar não muda o áudio da transmissão."
         if (active) {
             btnGo.text = "ENCERRAR TRANSMISSÃO"
             btnGo.backgroundTintList = ColorStateList.valueOf(getColor(R.color.st_idle))
@@ -861,16 +1059,100 @@ class MainActivity : AppCompatActivity() {
             btnGo.backgroundTintList = ColorStateList.valueOf(getColor(R.color.tf_red))
         }
         setInputsEnabled(!active)
+        renderSlots()
+    }
+
+    private fun renderSlots() {
+        val s = StreamState
+        val loaded = s.isLoaded
+        val cur = if (loaded) s.curSlot else -1
+        val next = if (loaded) Program.nextSlotWithMedia(cur) else -1
+        for (su in slotUis) {
+            val i = su.index
+            val sl = Program.slots[i]
+            val m = sl.media
+            val isCur = cur == i && m != null
+
+            // Informações do arquivo
+            if (m != null) {
+                val sb = StringBuilder()
+                sb.append(m.name).append('\n')
+                sb.append("${m.width}×${m.height} • ${StreamState.format(m.durationMs)}")
+                if (!m.hasAudio) sb.append(" • sem áudio")
+                if (m.shortSide > 1080) sb.append("\n⚠ Acima de 1080p: vai sair em 1080p. Se o celular engasgar, exporte em 1080p.")
+                if (m.height > m.width) sb.append("\n⚠ Vídeo na vertical: faça um teste antes da live oficial.")
+                su.info.text = sb.toString()
+                su.info.setTextColor(getColor(R.color.white))
+            } else {
+                su.info.text = if (i == Program.MAIN) "Nenhum vídeo — escolha o vídeo principal" else "Nenhum vídeo (opcional)"
+                su.info.setTextColor(getColor(R.color.muted))
+            }
+
+            // Selo: tocando agora / a seguir
+            when {
+                isCur -> {
+                    su.badge.visibility = View.VISIBLE
+                    su.badge.text = when {
+                        s.programEnded -> "TERMINOU"
+                        s.isActive && s.isPlaying -> "NO AR"
+                        s.isPlaying -> "TOCANDO"
+                        else -> "ATUAL • PAUSADO"
+                    }
+                    val c = if (s.isActive && s.isPlaying) R.color.tf_red else R.color.st_ok
+                    su.badge.backgroundTintList = ColorStateList.valueOf(getColor(c))
+                }
+                i == next && m != null -> {
+                    su.badge.visibility = View.VISIBLE
+                    su.badge.text = "A SEGUIR"
+                    su.badge.backgroundTintList = ColorStateList.valueOf(getColor(R.color.st_idle))
+                }
+                else -> su.badge.visibility = View.GONE
+            }
+            if (isCur != su.active) {
+                su.active = isCur
+                su.root.setBackgroundResource(if (isCur) R.drawable.slot_bg_active else R.drawable.slot_bg)
+            }
+
+            // Escolher / tirar: no ar, o vídeo que está tocando fica travado
+            val lockedNow = s.isActive && isCur
+            su.gallery.isEnabled = !lockedNow
+            su.files.isEnabled = !lockedNow
+            su.remove.isEnabled = m != null && !lockedNow
+
+            // Looping (dá para mudar a qualquer momento, inclusive ao vivo)
+            if (su.loop.isChecked != sl.loopOn) su.loop.isChecked = sl.loopOn
+            su.loopRow.visibility = if (sl.loopOn) View.VISIBLE else View.GONE
+            su.times.text = if (sl.loopInfinite) "∞" else "${sl.loopTimes}x"
+            su.minus.isEnabled = sl.loopInfinite || sl.loopTimes > 2
+            su.plus.isEnabled = sl.loopInfinite || sl.loopTimes < MAX_TIMES
+            if (sl.loopInfinite) {
+                su.infinite.text = "∞ INFINITO • LIGADO"
+                su.infinite.backgroundTintList = ColorStateList.valueOf(getColor(R.color.monitor_on))
+                su.infinite.strokeWidth = 0
+            } else {
+                su.infinite.text = "∞ INFINITO"
+                su.infinite.backgroundTintList = ColorStateList.valueOf(getColor(android.R.color.transparent))
+                su.infinite.strokeWidth = (1 * resources.displayMetrics.density).toInt()
+            }
+            val after = Program.nextSlotWithMedia(i)
+            val thenText = if (after >= 0) "passa para ${withArt(after)}" else "encerra o programa"
+            su.loopHint.text = when {
+                m == null -> ""
+                !sl.loopOn -> "Toca 1 vez e $thenText."
+                sl.loopInfinite -> "Repete sem parar até você desligar o looping. Depois termina a vez atual e $thenText."
+                else -> "Toca ${sl.loopTimes} vezes no total e depois $thenText."
+            }
+
+            // Ir para este vídeo agora
+            su.goto.visibility = if (loaded && m != null && !isCur) View.VISIBLE else View.GONE
+        }
     }
 
     private fun setInputsEnabled(enabled: Boolean) {
-        btnGallery.isEnabled = enabled
-        btnFiles.isEnabled = enabled
         for (i in 0 until tgPlatform.childCount) tgPlatform.getChildAt(i).isEnabled = enabled
         for (i in 0 until tgBitrate.childCount) tgBitrate.getChildAt(i).isEnabled = enabled
         etUrl.isEnabled = enabled
         etKey.isEnabled = enabled
-        swLoop.isEnabled = enabled
         swAutoPlay.isEnabled = enabled
     }
 
@@ -892,7 +1174,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             } catch (_: Exception) {
-                toast("Abra Configurações → Apps → TF Live → Bateria → Sem restrições.")
+                toast("Abra Configurações → Apps → TF INSTAT LIVE → Bateria → Sem restrições.")
             }
         }
     }
