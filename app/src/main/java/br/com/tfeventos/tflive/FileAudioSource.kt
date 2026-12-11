@@ -35,6 +35,8 @@ class FileAudioSource(
 
     companion object {
         private const val FRAME_BYTES = 2048          // ~10,7 ms em 48 kHz estéreo
+        private const val MON_MIN_MS = 40             // monitor: fila mínima
+        private const val MON_MAX_MS = 90             // monitor: fila máxima
         private const val AHEAD_TOLERANCE_US = 25_000L  // áudio adiantado: espera
         private const val BEHIND_TOLERANCE_US = 50_000L // áudio atrasado: pula amostras
     }
@@ -298,15 +300,7 @@ class FileAudioSource(
                 // Monitor no celular: uma cópia do mesmo áudio
                 if (monitorOn) {
                     val t = track ?: openTrack().also { track = it }
-                    if (t != null) {
-                        val under = t.underrunCount
-                        if (under != lastUnderruns) {
-                            // Faltou áudio no alto-falante: recria uma folga de ~60 ms
-                            lastUnderruns = under
-                            t.write(ShortArray(outRate * outChannels * 60 / 1000), 0, outRate * outChannels * 60 / 1000, AudioTrack.WRITE_NON_BLOCKING)
-                        }
-                        t.write(block, 0, block.size, AudioTrack.WRITE_NON_BLOCKING)
-                    }
+                    if (t != null) feedMonitor(t, block)
                 } else if (track != null) {
                     closeTrack()
                 }
@@ -325,13 +319,35 @@ class FileAudioSource(
     // Monitor (AudioTrack) — só usado pela thread de áudio
     // ------------------------------------------------------------------
     private var track: AudioTrack? = null
-    private var lastUnderruns = 0
+    private var monWrittenFrames = 0L
+
+    /**
+     * Mantém o atraso do monitor curto e FIXO (~40–90 ms na fila), para o som do
+     * celular não ir se atrasando aos poucos em relação à imagem.
+     */
+    private fun feedMonitor(t: AudioTrack, block: ShortArray) {
+        val played = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        val queued = monWrittenFrames - played
+        val minQ = outRate * MON_MIN_MS / 1000
+        val maxQ = outRate * MON_MAX_MS / 1000
+        if (queued > maxQ) return   // fila grande demais: descarta este bloco e volta para o alvo
+        if (queued < minQ) {
+            // Fila quase vazia: completa com silêncio para não picotar
+            val pad = ((minQ - maxOf(queued, 0L)).toInt()) * outChannels
+            if (pad > 0) {
+                val n = t.write(ShortArray(pad), 0, pad, AudioTrack.WRITE_NON_BLOCKING)
+                if (n > 0) monWrittenFrames += n / outChannels
+            }
+        }
+        val n = t.write(block, 0, block.size, AudioTrack.WRITE_NON_BLOCKING)
+        if (n > 0) monWrittenFrames += n / outChannels
+    }
 
     private fun openTrack(): AudioTrack? {
         return try {
             val mask = if (outChannels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
             val min = AudioTrack.getMinBufferSize(outRate, mask, AudioFormat.ENCODING_PCM_16BIT)
-            val size = maxOf(min, outRate * outChannels * 2 / 4)   // ~250 ms de espaço
+            val size = maxOf(min, outRate * outChannels * 2 * 150 / 1000)   // ~150 ms de espaço
             val t = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -348,12 +364,10 @@ class FileAudioSource(
                 )
                 .setBufferSizeInBytes(size)
                 .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
-            // Folga inicial de ~60 ms para não picotar
-            val cushion = outRate * outChannels * 60 / 1000
-            t.write(ShortArray(cushion), 0, cushion, AudioTrack.WRITE_NON_BLOCKING)
+            monWrittenFrames = 0L
             t.play()
-            lastUnderruns = t.underrunCount
             t
         } catch (_: Throwable) {
             null

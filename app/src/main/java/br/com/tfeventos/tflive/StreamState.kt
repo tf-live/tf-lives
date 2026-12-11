@@ -31,7 +31,7 @@ object StreamState {
     @Volatile var stream: GenericStream? = null
 
     /** Ajuste fino de sincronia: quanto o áudio sai depois do vídeo (ms). Vale na hora. */
-    @Volatile var audioOffsetMs: Int = 80
+    @Volatile var audioOffsetMs: Int = 0
 
     /** Está transmitindo (conectando, no ar ou reconectando)? */
     val isActive: Boolean

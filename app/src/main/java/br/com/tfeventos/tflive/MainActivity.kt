@@ -266,7 +266,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Sincronia do áudio (vale na hora, inclusive ao vivo)
-        StreamState.audioOffsetMs = prefs.getInt("audio_offset_ms", 80)
+        StreamState.audioOffsetMs = prefs.getInt("audio_offset_v5", 0)
         btnSyncMinus.setOnClickListener { changeSync(-20) }
         btnSyncPlus.setOnClickListener { changeSync(+20) }
         updateSyncLabel()
@@ -580,7 +580,7 @@ class MainActivity : AppCompatActivity() {
     private fun changeSync(deltaMs: Int) {
         val v = (StreamState.audioOffsetMs + deltaMs).coerceIn(-500, 1000)
         StreamState.audioOffsetMs = v
-        prefs.edit().putInt("audio_offset_ms", v).apply()
+        prefs.edit().putInt("audio_offset_v5", v).apply()
         updateSyncLabel()
     }
 

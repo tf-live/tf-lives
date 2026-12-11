@@ -35,7 +35,8 @@ class FileVideoSource(
     private var durationUs = 0L
 
     private var codec: MediaCodec? = null
-    private var outSurface: Surface? = null
+    private var outSurface: Surface? = null   // só no modo direto (se o relé falhar)
+    private var relay: VideoRelay? = null
     private var thread: Thread? = null
 
     @Volatile
@@ -105,16 +106,31 @@ class FileVideoSource(
             }
             seekRequestUs = -1L
             ex.seekTo(seekPos, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            val s = Surface(surfaceTexture)
+
+            // Relé com carimbo de horário real (mantém vídeo e áudio no mesmo relógio).
+            // Se não der para usar, cai no modo direto (como antes).
+            val w = if (width > 0) width else 1280
+            val h = if (height > 0) height else 720
+            val r = VideoRelay(surfaceTexture, w, h)
+            r.start()
+            var target = r.awaitSurface(2000)
+            if (target != null) {
+                relay = r
+            } else {
+                r.shutdown()
+                target = Surface(surfaceTexture)
+                outSurface = target
+            }
             val c = MediaCodec.createDecoderByType(mime)
-            c.configure(fmt, s, null, 0)
+            c.configure(fmt, target, null, 0)
             c.start()
-            outSurface = s
             codec = c
             running = true
             thread = Thread({ decodeLoop(c, ex, offset) }, "TFLive-video").apply { start() }
         } catch (e: Exception) {
             running = false
+            try { relay?.shutdown() } catch (_: Exception) {}
+            relay = null
         }
     }
 
@@ -205,6 +221,8 @@ class FileVideoSource(
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
+        try { relay?.shutdown() } catch (_: Exception) {}
+        relay = null
         try { outSurface?.release() } catch (_: Exception) {}
         outSurface = null
     }
